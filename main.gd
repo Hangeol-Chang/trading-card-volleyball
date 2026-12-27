@@ -17,8 +17,13 @@ const NAMES: Array[String] = ["HOME", "AWAY"]
 const TOUCH_POSE := {"serve": "backswing", "receive": "ready", "set": "block", "attack": "backswing", "block": "block"}
 const FLIGHT := {"serve": [1.2, 1.5], "receive": [1.0, 2.0], "set": [0.9, 1.5], "attack": [0.5, 0.0],
 		"block": [0.7, 0.8]}  # seconds, arc height
-const JUMP := {"set": 0.5, "attack": 0.9, "block": 0.8}
+const JUMP := {"serve": 0.6, "set": 0.5, "attack": 0.9, "block": 0.8}
 const JUMP_TIME := 0.3  # seconds up, and the same down
+const APPROACH := 1.5  # metres a server steps in while the toss is in the air
+const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, toward the net
+const TOSS := [1.1, 1.5]  # seconds, arc height
+const HAND := Vector2(0.5, 2.1)  # a server's raised hand on the billboard: sideways and up from the feet
+const SERVE_HEIGHT := 3.3  # metres, where the ball is when the hand meets it
 const SPEED := 7.0   # top m/s of an unhurried run
 const ACCEL := 14.0  # its top m/s²
 const SPRINT := 2.0  # how much quicker than unhurried a player may run to be early
@@ -43,7 +48,7 @@ var ball_lens := Node3D.new()  # the ball's parent; "ball.position" stays in cou
 var shadow: MeshInstance3D
 var score_label: Label
 var note_label: Label
-var action := ""  # the touch whose ball is in the air
+var action := ""  # the touch whose ball is in the air; "held" and "toss" before a serve
 var touch := {}   # its event
 
 
@@ -76,9 +81,7 @@ func _show_rally(rally: Dictionary) -> void:
 			p.visible = spot >= 0
 	_place_shadows()
 	var events: Array = rally.events
-	ball.visible = false
-	await _fly(events[0].at, events[0].at, 1.6, 0.0, _moves(rally, {}, events[0]), _toucher(events[0]))
-	ball.visible = true
+	var contact := await _serve(rally)
 	for i in events.size():
 		var e: Dictionary = events[i]
 		var next: Dictionary = events[i + 1] if i + 1 < events.size() else {}
@@ -89,7 +92,8 @@ func _show_rally(rally: Dictionary) -> void:
 		var seconds: float = flight[0]
 		if toucher and toucher.position.y > 0 and next.action != "block":
 			seconds += AIRBORNE  # they must land before they can run
-		await _fly(e.at, e.to, seconds, _arc(e.at, e.to, flight[1]), _moves(rally, e, next), toucher)
+		var from: Vector3 = contact if i == 0 else e.at
+		await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), _moves(rally, e, next), toucher)
 	var last: Vector3 = events[-1].to
 	if last.y > 0.5:  # stopped by the net: drop to the floor
 		await _fly(last, Vector3(last.x, 0.1, last.z), 0.4, 0.0, {})
@@ -104,6 +108,33 @@ func _show_rally(rally: Dictionary) -> void:
 	_show_score(rally.points, rally.sets)
 	note_label.text = "%s\nPoint %s" % [rally.reason, NAMES[rally.winner]]
 	await get_tree().create_timer(1.5).timeout
+
+
+# Everyone takes position, then the server holds the ball, tosses it, steps in and jumps. The toss
+# ends on the raised hand, where the serve flight starts. Returns that point.
+func _serve(rally: Dictionary) -> Vector3:
+	var serve: Dictionary = rally.events[0]
+	var server := _toucher(serve)
+	var side := Rules.side(serve.team)
+	var moves := _moves(rally, {}, serve)
+	var takeoff: Vector3 = moves[server]  # behind the end line, already at jump height
+	var ready := Vector3(takeoff.x, 0, takeoff.z + side * APPROACH)
+	moves[server] = ready
+	var held := ready + Vector3(side * HOLD.x, HOLD.y, -side * HOLD.z)
+	# The point SERVE_HEIGHT up on the camera's line of sight to the raised hand. The rules' own point
+	# (2.8 m up, straight ahead of the server) shows at the server's chest on this camera.
+	var cam := get_viewport().get_camera_3d()
+	var hand := takeoff + cam.basis.x * (-side * HAND.x) + cam.basis.y * HAND.y
+	var contact := cam.position.lerp(hand, (cam.position.y - SERVE_HEIGHT) / (cam.position.y - hand.y))
+	ball.visible = false
+	await _fly(held, held, 1.6, 0.0, moves, server)
+	ball.visible = true
+	action = "held"
+	await _fly(held, held, 0.5, 0.0, {})
+	action = "toss"
+	server.animation = "backswing_" + server.get_meta("side")
+	await _fly(held, contact, TOSS[0], TOSS[1], {server: takeoff}, server)
+	return contact
 
 
 # Poses everyone for the flight that follows touch "now" and returns where each player runs to

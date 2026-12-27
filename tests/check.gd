@@ -172,7 +172,7 @@ func _check_scene() -> void:
 	root.add_child(main)
 	await process_frame
 	# screenshot name: [touch in the air ("point" = between rallies), seconds into it]
-	var wanted := {"serve": ["serve", 0.6], "set": ["set", 0.0], "attack": ["attack", 0.12],
+	var wanted := {"toss": ["toss", 0.55], "serve": ["serve", 0.6], "set": ["set", 0.0], "attack": ["attack", 0.12],
 			"point": ["point", 0.3]} if not shots.is_empty() else {}
 	var last := {}   # player -> position last frame
 	var still := {}  # player -> frames since its floor position changed
@@ -182,6 +182,8 @@ func _check_scene() -> void:
 	var chased := {}  # and ran in the same flight
 	var touch := {}
 	var spin := {}  # ball frames seen
+	var serving := {}  # the serve being prepared: server, phases seen, toss height and travel
+	var serves := 0
 	var seen := {}
 	var reasons := {}
 	var current := ""
@@ -202,6 +204,38 @@ func _check_scene() -> void:
 				_expect(main.players.all(func(p): return p.position.y == 0), "everyone lands before the point")
 		elif action != "":
 			before = _board(main)
+		if action == "held" and current != "held":
+			var near: Array = main.players.filter(func(p): return p.visible)
+			near.sort_custom(func(a, b): return a.position.distance_to(main.ball.position) < b.position.distance_to(main.ball.position))
+			serving = {"server": near[0], "phases": ["held"], "ball": main.ball.position, "from": near[0].position}
+			_expect(main.ball.visible and absf(near[0].position.z) > 9 and near[0].position.y == 0
+					and near[0].position.distance_to(main.ball.position) < 1.6,
+					"the server holds the ball behind the end line: %s, ball %s" % [near[0].position, main.ball.position])
+		elif action == "toss" and serving:
+			var p: AnimatedSprite3D = serving.server
+			if current != "toss":
+				serving.phases.append("toss")
+			if main.ball.position.y > serving.ball.y + 0.5 and absf(main.ball.position.z) < absf(serving.ball.z):
+				serving["rose"] = true
+			if p.position.y == 0 and absf(p.position.z) < absf(serving.from.z) - 0.5 and "run" not in serving.phases:
+				serving.phases.append("run")
+			if p.position.y > 0 and "jump" not in serving.phases:
+				serving.phases.append("jump")
+		elif action == "serve" and current != "serve":
+			var p: AnimatedSprite3D = main._player(main.touch.team, main.touch.player)
+			_expect(serving and p == serving.server and serving.phases == ["held", "toss", "run", "jump"]
+					and serving.has("rose"), "held, tossed up and forward, run, jump, hit: %s" % [serving])
+			_expect(absf(p.position.z) > 9 and p.position.y > 0.3, "take-off behind the end line: %s" % p.position)
+			var cam := root.get_camera_3d()  # where the ball shows on the server's billboard, from the feet
+			var feet := cam.to_local(p.get_parent().global_transform * p.position)
+			var spot := cam.to_local(main.ball.global_position)
+			var at := Vector2(spot.x, spot.y) * (feet.z / spot.z) - Vector2(feet.x, feet.y)
+			if p.get_parent() != main:  # a near player is drawn pulled: compare at the true distance
+				at /= p.get_parent().scale.x
+			_expect(absf(at.x) > 0.2 and absf(at.x) < 0.8 and at.y > 1.7 and at.y < 2.5,
+					"the ball is on the raised hand at the hit: %s" % at)
+			serving = {}
+			serves += 1
 		if action != current:
 			current = action
 			since = Time.get_ticks_msec()
@@ -264,6 +298,7 @@ func _check_scene() -> void:
 				wanted.erase(name)
 				if wanted.is_empty():
 					Engine.time_scale = 40.0  # motion is only checked without screenshots
+	_expect(serves > 10, "serves were measured: %d" % serves)
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
 	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
@@ -319,7 +354,7 @@ func _check_touch(main: Node, now: Dictionary, before: Dictionary, still: Dictio
 	_expect(Vector2(p.position.x, p.position.z).distance_to(spot) < 0.05, "%s: toucher is under the ball" % now.action)
 	if now.action == "serve" or before.action in ["serve", "receive", "set"]:
 		_expect(still.get(p, 0) >= 12, "%s: toucher waits 0.2 s, waited %d frames %s" % [now.action, still.get(p, 0), now])
-	if now.action in ["set", "attack", "block"]:
+	if now.action in ["serve", "set", "attack", "block"]:
 		_expect(p.position.y > 0.3, "%s: toucher is in the air" % now.action)
 
 
