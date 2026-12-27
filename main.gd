@@ -1,8 +1,16 @@
-# E01 check screen: court, net and eight billboard mannequins. Tap or click for the next pose.
+# E01 check screen: court, net and eight billboard players. Tap or click for the next pose;
+# after the four poses, "turn" shows each team's players in all eight directions.
 extends Node3D
 
-const SHEET := preload("res://sprites/long_rig_sheet.png")
-const POSES: Array[String] = ["idle", "ready", "block", "backswing"]  # sheet column order
+# near team = black/orange, far team = white/sky blue (made by asset-raw/characters/team_sprites.lua)
+const SHEETS := {"back": preload("res://sprites/team_black_orange_sheet.png"),
+		"front": preload("res://sprites/team_white_skyblue_sheet.png")}
+const POSES: Array[String] = ["idle", "ready", "block", "backswing", "turn"]  # first four: sheet columns
+# standing views as sheet cells (column, row), screen direction facing right
+const VIEWS := {"s": Vector2i(0, 0), "se": Vector2i(5, 0), "e": Vector2i(4, 0), "ne": Vector2i(5, 1), "n": Vector2i(0, 1)}
+# eight directions: [view, mirrored]
+const TURN := [["s", false], ["se", false], ["e", false], ["ne", false], ["n", false], ["ne", true],
+		["e", true], ["se", true]]
 const FRAME := 48
 const PIVOT := Vector2(24, 44)  # feet, from long_rig.json
 const PIXEL_SIZE := 0.06        # 30 px mannequin is about 1.8 m
@@ -15,8 +23,8 @@ var players: Array[AnimatedSprite3D] = []
 func _ready() -> void:
 	_build_court()
 	_build_camera()
-	var frames := _build_frames()
 	for side in ["front", "back"]:  # front = opponents (far), back = my team (near)
+		var frames := _build_frames(SHEETS[side])
 		for spot in SPOTS:
 			var p := AnimatedSprite3D.new()
 			p.sprite_frames = frames
@@ -43,21 +51,27 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _show_pose() -> void:
-	for p in players:
-		p.animation = "%s_%s" % [POSES[pose], p.get_meta("side")]
+	for i in players.size():
+		var p := players[i]
+		var turn := POSES[pose] == "turn"
+		var dir: Array = TURN[i % TURN.size()]
+		p.animation = dir[0] if turn else "%s_%s" % [POSES[pose], p.get_meta("side")]
+		p.flip_h = turn and dir[1]
 
 
-func _build_frames() -> SpriteFrames:
+func _build_frames(sheet: Texture2D) -> SpriteFrames:
 	var frames := SpriteFrames.new()
 	var sides := ["front", "back"]  # sheet row order
+	var cells := VIEWS.duplicate()
 	for row in sides.size():
-		for col in POSES.size():
-			var name := "%s_%s" % [POSES[col], sides[row]]
-			var tex := AtlasTexture.new()
-			tex.atlas = SHEET
-			tex.region = Rect2(col * FRAME, row * FRAME, FRAME, FRAME)
-			frames.add_animation(name)
-			frames.add_frame(name, tex)
+		for col in 4:
+			cells["%s_%s" % [POSES[col], sides[row]]] = Vector2i(col, row)
+	for name: String in cells:
+		var tex := AtlasTexture.new()
+		tex.atlas = sheet
+		tex.region = Rect2(cells[name] * FRAME, Vector2(FRAME, FRAME))
+		frames.add_animation(name)
+		frames.add_frame(name, tex)
 	return frames
 
 
