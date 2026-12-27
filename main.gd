@@ -19,6 +19,9 @@ const FLIGHT := {"serve": [1.2, 1.5], "receive": [1.0, 2.0], "set": [0.9, 1.5], 
 		"block": [0.7, 0.8]}  # seconds, arc height
 const JUMP := {"attack": 0.9, "block": 0.8}
 const NET_CLEARANCE := 2.6
+# Billboards lean back toward the net, which then cuts through near-team players. They are drawn
+# this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
+const NEAR_PULL := 0.85
 
 var seed_value := randi()
 var game := Rules.new()
@@ -155,6 +158,10 @@ func _show_score(points: Array, sets: Array) -> void:
 
 
 func _build_players() -> void:
+	var near := Node3D.new()  # children keep court coordinates in "position"
+	near.position = get_viewport().get_camera_3d().position * (1 - NEAR_PULL)
+	near.scale = Vector3.ONE * NEAR_PULL
+	add_child(near)
 	for team in 2:
 		var frames := [_build_frames(SHEETS[team][0]), _build_frames(SHEETS[team][1])]
 		for id in Rules.ROLES.size():
@@ -168,7 +175,7 @@ func _build_players() -> void:
 			p.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 			p.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 			p.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
-			add_child(p)
+			(near if team == 0 else self).add_child(p)
 			players.append(p)
 
 
@@ -190,6 +197,9 @@ func _build_ball() -> void:
 	sphere.radius = 0.22  # oversized so it reads on a phone
 	sphere.height = 0.44
 	ball = _mesh(sphere, Vector3.ZERO, Color("ffe14d"))
+	var mat: StandardMaterial3D = ball.material_override
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA  # drawn after the players
+	mat.no_depth_test = true  # always visible, even behind a player or the net
 	var disc := CylinderMesh.new()
 	disc.top_radius = 0.22
 	disc.bottom_radius = 0.22

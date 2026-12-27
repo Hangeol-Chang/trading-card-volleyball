@@ -170,6 +170,9 @@ func _check_scene() -> void:
 			current = action
 			since = Time.get_ticks_msec()
 		seen[action] = true
+		for p in main.players.slice(0, 5):  # a raised arm, about 2.1 m up a billboard leaning at 60 degrees
+			var top: float = p.global_position.z - 35 * p.pixel_size * p.global_basis.get_scale().y * sin(deg_to_rad(60))
+			_expect(not p.visible or top > 0, "near team stays in front of the net")
 		for team in 2:
 			var on: Array = main.players.slice(team * 5, team * 5 + 5).filter(func(p): return p.visible)
 			if action != "":
