@@ -204,7 +204,9 @@ func _check_scene() -> void:
 				_expect(main.players.all(func(p): return p.position.y == 0), "everyone lands before the point")
 		elif action != "":
 			before = _board(main)
-		if action == "held" and current != "held":
+		if not shots.is_empty():
+			pass  # fast-forwarded frames skip parts of a serve
+		elif action == "held" and current != "held":
 			var near: Array = main.players.filter(func(p): return p.visible)
 			near.sort_custom(func(a, b): return a.position.distance_to(main.ball.position) < b.position.distance_to(main.ball.position))
 			serving = {"server": near[0], "phases": ["held"], "ball": main.ball.position, "from": near[0].position}
@@ -298,7 +300,7 @@ func _check_scene() -> void:
 				wanted.erase(name)
 				if wanted.is_empty():
 					Engine.time_scale = 40.0  # motion is only checked without screenshots
-	_expect(serves > 10, "serves were measured: %d" % serves)
+	_expect(not shots.is_empty() or serves > 10, "serves were measured: %d" % serves)
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
 	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
