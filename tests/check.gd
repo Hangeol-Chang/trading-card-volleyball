@@ -9,6 +9,7 @@ const STILL := 1e-5  # metres per frame
 var failed := false
 var scene_checked := false
 var occlusion_checked := false
+var cards_checked := false
 
 
 func _initialize() -> void:
@@ -22,12 +23,14 @@ func _expect(ok: bool, what: String) -> void:
 
 
 func _run() -> void:
-	_check_rules()
+	await _check_rules()
 	_check_kits()
-	_check_matches()
+	await _check_matches()
+	_check_cards()
+	await _check_taps()
 	await _check_occlusion()
 	await _check_scene()
-	_expect(scene_checked and occlusion_checked, "scene checks ran to the end")  # a script error only aborts them
+	_expect(scene_checked and occlusion_checked and cards_checked, "scene checks ran to the end")  # a script error only aborts them
 	print("FAILED" if failed else "OK")
 	quit(1 if failed else 0)
 
@@ -47,7 +50,7 @@ func _check_rules() -> void:
 	g.points = [4, 0]
 	g.point_to(0)
 	_expect(g.winner == 0 and g.sets == [2, 0], "two sets win the match")
-	_expect(g.play_rally().is_empty(), "no rally after the match")
+	_expect((await g.play_rally()).is_empty(), "no rally after the match")
 	g.point_to(1)
 	_expect(g.points == [5, 0], "no points after the match")
 
@@ -103,7 +106,7 @@ func _check_matches() -> void:
 			var server := g.server
 			var rotation := g.rotation.duplicate(true)
 			var set_count: int = g.sets[0] + g.sets[1]
-			var rally := g.play_rally()
+			var rally: Dictionary = await g.play_rally()
 			rallies += 1
 			_check_rally(rally, rotation)
 			reasons[rally.reason] = true
@@ -128,7 +131,7 @@ func _check_matches() -> void:
 	a.rng.seed = 7
 	b.rng.seed = 7
 	while a.winner < 0:
-		_expect(str(a.play_rally()) == str(b.play_rally()), "same seed, same match")
+		_expect(str(await a.play_rally()) == str(await b.play_rally()), "same seed, same match")
 
 
 func _check_rally(rally: Dictionary, rotation: Array) -> void:
@@ -184,7 +187,10 @@ func _check_receiver(rally: Dictionary, events: Array, i: int) -> void:
 			if last.action == "attack":
 				_expect(e.player != p, "a blocker does not dig the attack")
 				continue
-			at = Vector2(attack.at.x - signf(attack.at.x) * 1.2 * block, 0.45 * Rules.side(e.team))
+			var x: float = attack.block_x
+			at = Vector2(x - (signf(x) if x != 0 else 1.0) * 1.2 * block, 0.45 * Rules.side(e.team))
+		elif attack.action == "attack" and attack.defence.has(p):
+			at = Vector2(attack.defence[p].x, attack.defence[p].z)
 		gaps[p] = at.distance_to(Vector2(e.at.x, e.at.z))
 	var others: Array = gaps.keys().filter(func(p): return p != Rules.SETTER)
 	var nearest: float = others.map(func(p): return gaps[p]).min()
@@ -199,6 +205,7 @@ func _check_scene() -> void:
 	var shots := OS.get_cmdline_user_args()
 	var main: Node = load("res://main.tscn").instantiate()
 	main.seed_value = 1
+	main.log_path = "user://decisions_check.csv"
 	root.add_child(main)
 	await process_frame
 	# screenshot name: [touch in the air ("point" = between rallies), seconds into it]
@@ -227,9 +234,14 @@ func _check_scene() -> void:
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
 		await process_frame
-		if Time.get_ticks_msec() - start > 180000:
+		if Time.get_ticks_msec() - start > 600000:
 			_expect(false, "match finishes in time (run with --fixed-fps 60)")
 			return
+		if not shots.is_empty() and main.cards.get_parent().visible and "cards" not in seen:
+			for i in 60:  # let the slow flight move on
+				await process_frame
+			seen["cards"] = true
+			await _shot(shots[0], "cards_%d" % seen.size())
 		var action: String = main.action
 		if action == "" and "Point " in main.note_label.text:
 			action = "point"
@@ -391,6 +403,111 @@ func _check_scene() -> void:
 	if not shots.is_empty():
 		await _shot(shots[0], "match_end")
 	scene_checked = true
+
+
+# cards fit the situation, and a right guess pays
+func _check_cards() -> void:
+	for n in 100:
+		var g := Rules.new()
+		g.rng.seed = n
+		while g.winner < 0:
+			var rally: Dictionary = await g.play_rally()
+			var passed := ""
+			var setter := -1
+			for e: Dictionary in rally.events:
+				if e.action == "receive":
+					passed = e.pass
+				elif e.action == "set":
+					setter = e.player
+					_expect(passed == "A" or e.set != "quick", "no quick after a rough pass")
+				elif e.action == "attack":
+					_expect(e.player != setter and e.player != Rules.LIBERO, "setter and libero never attack")
+			for i in rally.events.size():
+				var e: Dictionary = rally.events[i]
+				if e.action == "attack":
+					_expect(rally.events[i - 1].set != "quick" or e.card != "cross", "no cross after a quick")
+	_expect(Rules.set_cards([0, 1, 2, 3], 1, "A").map(func(c): return c.id) == ["back", "quick", "back"],
+			"set cards by row")
+	_expect(Rules.set_cards([4, 1, 2, 3], 1, "rough").map(func(c): return c.id) == ["open", "back"],
+			"a rough pass has no quick")
+	for card: String in Rules.ATTACK_ODDS:
+		var wrong := _share(Rules.attack_odds(card, false, 2, false), "blocked")
+		var one := _share(Rules.attack_odds(card, true, 1, false), "blocked")
+		var two := _share(Rules.attack_odds(card, true, 2, false), "blocked")
+		_expect(wrong == 0.0 and one > wrong and two > one, "%s: a right and a double block touch more" % card)
+		_expect(_share(Rules.attack_odds(card, true, 1, true), "dug") > _share(Rules.attack_odds(card, true, 1, false), "dug"),
+				"%s: the right defence digs more" % card)
+	for soft: String in ["feint", "long"]:
+		_expect(Rules.ATTACK_ODDS[soft].blocked < Rules.ATTACK_ODDS.cross.blocked, "%s is stuffed less" % soft)
+	for what: String in ["ace", "net", "out"]:
+		_expect(Rules.SERVE_ODDS.power[what] > Rules.SERVE_ODDS.float[what]
+				and Rules.SERVE_ODDS.float[what] > Rules.SERVE_ODDS.safe[what], "a harder serve risks more: " + what)
+
+
+func _share(odds: Dictionary, what: String) -> float:
+	var total := 0.0
+	for weight: float in odds.values():
+		total += weight
+	return odds[what] / total
+
+
+# a whole match by taps and timeouts: cards show, taps apply, the log and the final share agree
+func _check_taps() -> void:
+	var main: Node = load("res://main.tscn").instantiate()
+	main.seed_value = 3
+	main.log_path = "user://decisions_check.csv"
+	DirAccess.remove_absolute(main.log_path)
+	var applied := []  # [kind, card, by_player]
+	root.add_child(main)
+	main.game.decided.connect(func(kind, card, by_player): applied.append([kind, card, by_player]))
+	Engine.time_scale = 1.0
+	var kinds := {}
+	var asked := 0
+	await process_frame
+	var waited := 0
+	var first := 0
+	var open := 0.0  # seconds the panel has been up
+	var frames := 0
+	while not " WINS " in main.note_label.text and frames < 2000000:
+		await process_frame
+		frames += 1
+		var panel: Control = main.cards.get_parent()
+		if not panel.visible:
+			waited = 0
+			continue
+		var count: int = main.cards.get_child_count()
+		_expect(count in [2, 3], "2 or 3 cards: %d" % count)
+		if main.cards.get_child(0).get_instance_id() != first:  # the next panel may open in the same frame
+			first = main.cards.get_child(0).get_instance_id()
+			waited = 0
+			open = 0.0
+		waited += 1
+		open += root.get_process_delta_time()
+		if waited == 1:
+			asked += 1
+			var label: String = main.cards.get_child(0).text
+			var kind := "serve" if "SERVE" in label else ("dig" if "EXPECT" in label else (
+					"block" if "BLOCK\n" in label and " x" in label else ("set" if "\nMB" in label or "\nOH" in label or "\nS" in label else "attack")))
+			kinds[kind] = true
+			if kind == "attack":  # the block is coming while the player chooses
+				_expect(main.action == "set", "attack cards show while the set is in the air: " + main.action)
+		if asked % 2 == 1 and waited == 20:  # tap every other decision, leave the rest to the clock
+			var button: Button = main.cards.get_child(count - 1)
+			button.pressed.emit()
+		if open > 3.5:
+			_expect(false, "cards resolve within 3 seconds")
+			break
+	_expect(kinds.size() == 5, "every kind of card shows: %s" % [kinds.keys()])
+	var by_player := applied.filter(func(d): return d[2]).size()
+	_expect(by_player > 0 and by_player < applied.size(), "taps and timeouts both happen: %d of %d" % [by_player, applied.size()])
+	_expect("YOUR PICKS %d / %d" % [by_player, applied.size()] in main.note_label.text,
+			"the end screen shows the player's share: " + main.note_label.text)
+	var lines := FileAccess.get_file_as_string(main.log_path).strip_edges().split("\n")
+	_expect(lines.size() == applied.size(), "one log line per decision: %d, %d" % [lines.size(), applied.size()])
+	_expect(lines[0].ends_with("player") or lines[0].ends_with("auto"), "a log line says who chose")
+	DirAccess.remove_absolute(main.log_path)
+	main.queue_free()
+	cards_checked = true
 
 
 # a player covers the ball only when the ball is farther down the court than that player

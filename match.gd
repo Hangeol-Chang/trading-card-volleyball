@@ -12,15 +12,35 @@ const SETS_TO_WIN := 2
 const REACH := {"serve": 11.0, "attack": 4.5, "block": 6.5}
 # base spot of positions 1..4: metres to the team's own right, metres from the net
 const SPOTS: Array[Vector2] = [Vector2(2.5, 6), Vector2(2.5, 2), Vector2(-2.5, 2), Vector2(-2.5, 6)]
-# outcome odds as relative weights; E03 replaces these picks with card choices. Who sets or attacks
-# is picked evenly, and landing spots are rolled in the ranges written where used.
-const ODDS := {
-	"serve": {"net": 0.08, "out": 0.08, "ace": 0.09, "received": 0.75},
-	"attack": {"net": 0.06, "out": 0.08, "blocked": 0.25, "dug": 0.33, "kill": 0.28},
-	"block": {"kill": 0.35, "out": 0.25, "touch": 0.40},
-	"blockers": {1: 0.5, 2: 0.5},
+# outcome odds as relative weights, first placeholders to tune by play. Landing spots are rolled in
+# the ranges written where used.
+const SERVE_ODDS := {
+	"safe": {"net": 0.03, "out": 0.03, "ace": 0.03, "received": 0.91},
+	"float": {"net": 0.07, "out": 0.07, "ace": 0.08, "received": 0.78},
+	"power": {"net": 0.14, "out": 0.14, "ace": 0.18, "received": 0.54},
 }
+# "blocked" counts only against a block that guessed the attack's side, see attack_odds
+const ATTACK_ODDS := {
+	"cross": {"net": 0.05, "out": 0.10, "blocked": 0.25, "dug": 0.33, "kill": 0.30},
+	"straight": {"net": 0.05, "out": 0.10, "blocked": 0.28, "dug": 0.31, "kill": 0.30},
+	"feint": {"net": 0.02, "out": 0.02, "blocked": 0.07, "dug": 0.50, "kill": 0.30},
+	"long": {"net": 0.02, "out": 0.08, "blocked": 0.06, "dug": 0.55, "kill": 0.25},
+	"blockout": {"net": 0.06, "out": 0.22, "blocked": 0.45, "dug": 0.20, "kill": 0.14},
+}
+const BLOCK_ODDS := {"kill": 0.35, "out": 0.25, "touch": 0.40}
+const BLOCKOUT_ODDS := {"kill": 0.15, "out": 0.55, "touch": 0.30}  # a block against a block-out attack
+const ROUGH := {"serve": 0.3, "attack": 0.5, "block": 0.35}  # chance of a rough pass, by the ball received
+const ATTACK_LABELS := {"cross": "CROSS", "straight": "STRAIGHT", "feint": "FEINT",
+		"long": "LONG\nPUSH", "blockout": "BLOCK\nOUT"}
+const DEFENCES := ["cross", "straight", "feint"]
+const LANES := {"left": -2.5, "middle": 0.0, "right": 2.5}  # block directions, court x as on screen
 
+# a card of the player's team was applied; "by_player" is false for the game's own pick
+signal decided(kind: String, card: String, by_player: bool)
+
+# await chooser.call(kind, cards, pending, rally) -> index of the tapped card, or -1 for none.
+# "pending" is the touch the decision leads up to. Only the near team asks.
+var chooser := Callable()
 var rng := RandomNumberGenerator.new()
 var libero := [true, true]
 var rotation := [[0, 1, 2, 3], [0, 1, 2, 3]]  # players at positions 1..4
@@ -41,7 +61,7 @@ static func court(team: int, right: float, from_net: float, height: float) -> Ve
 
 # where the i-th blocker (nearest the attack first) jumps, against an attack hit at x "hit_x"
 static func block_spot(team: int, hit_x: float, i: int) -> Vector3:
-	return Vector3(hit_x - signf(hit_x) * 1.2 * i, 0, side(team) * 0.45)
+	return Vector3(hit_x - (signf(hit_x) if hit_x != 0 else 1.0) * 1.2 * i, 0, side(team) * 0.45)
 
 
 func on_court(team: int) -> Array:
@@ -79,7 +99,7 @@ func play_rally() -> Dictionary:
 	if winner >= 0:
 		return {}
 	var rally := {"events": [], "serving": server, "lineup": [on_court(0), on_court(1)]}
-	_simulate(rally)
+	await _simulate(rally)
 	rally.points = points.duplicate()
 	rally.points[rally.winner] += 1
 	point_to(rally.winner)
@@ -92,7 +112,11 @@ func _simulate(rally: Dictionary) -> void:
 	var other := 1 - team
 	var from := court(team, 2.5, 9.8, 2.8)
 	var server_id: int = rally.lineup[team][0]
-	var serve: String = _roll("serve")
+	var serve_card: Dictionary = await _decide(rally, team, "serve", [
+		{"id": "safe", "label": "SAFE\nSERVE"}, {"id": "float", "label": "FLOAT\nSERVE"},
+		{"id": "power", "label": "POWER\nSERVE"},
+	], {"team": team, "player": server_id, "action": "serve", "at": from})
+	var serve: String = _roll(SERVE_ODDS[serve_card.id])
 	var to: Vector3
 	match serve:
 		"net":
@@ -103,7 +127,7 @@ func _simulate(rally: Dictionary) -> void:
 			to = _floor(other, 3.0, 8.5)
 		"received":
 			to = court(other, rng.randf_range(-3.5, 3.5), rng.randf_range(3.0, 7.5), 0.8)
-	_touch(rally, team, server_id, "serve", from, to)
+	_touch(rally, team, server_id, "serve", from, to, {"card": serve_card.id})
 	if serve != "received":
 		_end(rally, team if serve == "ace" else other,
 				{"net": "Serve into net", "out": "Serve out", "ace": "Serve ace"}[serve])
@@ -111,6 +135,7 @@ func _simulate(rally: Dictionary) -> void:
 
 	team = other
 	var receiver := _receiver(team, rally.lineup[team], to, REACH.serve)
+	var incoming := "serve"
 	while true:
 		other = 1 - team
 		var lineup: Array = rally.lineup[team]
@@ -118,21 +143,38 @@ func _simulate(rally: Dictionary) -> void:
 		var setter := SETTER
 		if receiver == SETTER:
 			setter = _pick(lineup.filter(func(p): return p != SETTER and p != LIBERO))
+		var passed := "rough" if rng.randf() < ROUGH[incoming] else "A"
 		var pass_to := court(team, rng.randf_range(0.0, 1.5), rng.randf_range(0.8, 1.5), 2.3)
-		_touch(rally, team, receiver, "receive", from, pass_to)
+		if passed == "rough":
+			pass_to = court(team, rng.randf_range(-2.0, 2.0), rng.randf_range(2.0, 3.2), 2.3)
+		_touch(rally, team, receiver, "receive", from, pass_to, {"pass": passed})
 
-		var attacker: int = _pick(lineup.filter(func(p): return p != setter and p != LIBERO))
-		var spot := lineup.find(attacker)
-		var hit := court(team, SPOTS[spot].x, 3.6 if spot in BACK_ROW else 0.8, 2.9)
-		_touch(rally, team, setter, "set", pass_to, hit)
+		var setting := {"team": team, "player": setter, "action": "set", "at": pass_to}
+		# the defence commits to a block before it sees the set
+		var block: Dictionary = await _decide(rally, other, "block", _block_cards(), setting)
+		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup, setter, passed), setting)
+		var attacker: int = chosen.attacker
+		var depth: float = {"quick": 0.6, "open": 0.8, "back": 3.6}[chosen.id]
+		var hit := court(team, chosen.x, depth, 2.9)
+		_touch(rally, team, setter, "set", pass_to, hit, {"set": chosen.id})
 
-		# front-row blockers, nearest to the attack first
+		var guessed: bool = block.id == lane(hit.x)
+		var block_x: float = hit.x if guessed else LANES[block.id]
+		# front-row blockers, nearest to the block's spot first
 		var front := [rally.lineup[other][1], rally.lineup[other][2]]
-		if hit.x * side(other) < 0:
+		if absf(court(other, SPOTS[2].x, 0, 0).x - block_x) < absf(court(other, SPOTS[1].x, 0, 0).x - block_x):
 			front.reverse()
-		var blockers := front.slice(0, _roll("blockers"))
-		var attack: String = _roll("attack")
+		var blockers := front.slice(0, block.count)
+		var swing := {"team": team, "player": attacker, "action": "attack", "at": hit,
+				"blockers": blockers, "block_x": block_x}
+		var card: Dictionary = await _decide(rally, team, "attack", _attack_cards(chosen.id), swing)
+		var defence: Dictionary = await _decide(rally, other, "dig",
+				DEFENCES.map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper()}), swing)
+		var spots := _defence(other, rally.lineup[other], blockers, hit.x, defence.id)
+
+		var attack: String = _roll(attack_odds(card.id, guessed, blockers.size(), defence.id == card.id))
 		var right := hit.x * side(other)  # the attack's x as the defenders see it
+		var aim := _aim(card.id, right)
 		match attack:
 			"net":
 				to = court(team, hit.x * side(team), 0.05, 1.6)
@@ -141,10 +183,11 @@ func _simulate(rally: Dictionary) -> void:
 			"blocked":
 				to = court(other, right, 0.15, 2.75)
 			"dug":
-				to = court(other, rng.randf_range(-3.5, 3.5), rng.randf_range(3.5, 8.0), 0.8)
+				to = court(other, aim.x, aim.y, 0.8)
 			"kill":
-				to = _floor(other, 3.0, 8.5)
-		_touch(rally, team, attacker, "attack", hit, to, blockers)
+				to = court(other, aim.x, aim.y, 0.1)
+		_touch(rally, team, attacker, "attack", hit, to,
+				{"blockers": blockers, "block_x": block_x, "defence": spots, "card": card.id})
 
 		match attack:
 			"net":
@@ -157,11 +200,12 @@ func _simulate(rally: Dictionary) -> void:
 				_end(rally, team, "Attack landed")
 				return
 			"dug":  # blockers are at the net, so someone else digs
-				receiver = _receiver(other, rally.lineup[other], to, REACH.attack, blockers, hit.x, true)
+				incoming = "attack"
+				receiver = _receiver(other, rally.lineup[other], to, REACH.attack, blockers, block_x, true, spots)
 			"blocked":
 				from = to
-				var block: String = _roll("block")
-				match block:
+				var result: String = _roll(BLOCKOUT_ODDS if card.id == "blockout" else BLOCK_ODDS)
+				match result:
 					"kill":
 						to = court(team, hit.x * side(team), rng.randf_range(0.8, 2.5), 0.1)
 					"out":
@@ -169,25 +213,118 @@ func _simulate(rally: Dictionary) -> void:
 					"touch":
 						to = court(other, rng.randf_range(-3.5, 3.5), rng.randf_range(3.0, 7.0), 0.8)
 				_touch(rally, other, blockers[0], "block", from, to)
-				if block != "touch":
-					_end(rally, other if block == "kill" else team, "Blocked" if block == "kill" else "Block out")
+				if result != "touch":
+					_end(rally, other if result == "kill" else team, "Blocked" if result == "kill" else "Block out")
 					return
 				# the blocker may play it again
-				receiver = _receiver(other, rally.lineup[other], to, REACH.block, blockers, hit.x)
+				incoming = "block"
+				receiver = _receiver(other, rally.lineup[other], to, REACH.block, blockers, block_x, false, spots)
 		team = other
 
 
+# Applies one of the cards: the player's tap for the near team, else a random one. The random pick is
+# always rolled, so a seed and the same taps give the same match.
+func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: Dictionary) -> Dictionary:
+	var fallback := rng.randi_range(0, cards.size() - 1)
+	var tapped := -1
+	if team == 0 and cards.size() > 1 and chooser.is_valid():
+		tapped = await chooser.call(kind, cards, pending, rally)
+	var card: Dictionary = cards[tapped if tapped >= 0 else fallback]
+	if team == 0:
+		decided.emit(kind, card.id, tapped >= 0)
+	return card
+
+
+# one card per player who may attack: not the one setting, not the libero
+static func set_cards(lineup: Array, setter: int, passed: String) -> Array:
+	var cards := []
+	for spot in 4:
+		var p: int = lineup[spot]
+		if p == setter or p == LIBERO:
+			continue
+		var kind := "back" if spot in BACK_ROW else ("quick" if ROLES[p] == "MB" and passed == "A" else "open")
+		cards.append({"id": kind, "attacker": p, "x": SPOTS[spot].x * (0.4 if kind == "quick" else 1.0),
+				"label": "%s\n%s" % [kind.to_upper(), ROLES[p]]})
+	return cards
+
+
+static func lane(x: float) -> String:
+	return "left" if x < -1.5 else ("right" if x > 1.5 else "middle")
+
+
+static func attack_odds(card: String, guessed: bool, blockers: int, read: bool) -> Dictionary:
+	var odds: Dictionary = ATTACK_ODDS[card].duplicate()
+	if not guessed:
+		odds.blocked = 0.0
+	elif blockers == 2:
+		odds.blocked *= 1.5
+	if read:  # the defence expected this attack
+		odds.dug *= 2.0
+		odds.kill *= 0.4
+	return odds
+
+
+func _block_cards() -> Array:
+	return LANES.keys().map(func(d):
+		var count := rng.randi_range(1, 2)
+		return {"id": d, "count": count, "label": "BLOCK\n%s x%d" % [d.to_upper(), count]})
+
+
+# three of the attacks that fit the set: a quick is too fast to turn cross
+func _attack_cards(set_kind: String) -> Array:
+	var ids: Array = ATTACK_ODDS.keys().filter(func(id): return set_kind != "quick" or id != "cross")
+	while ids.size() > 3:
+		ids.remove_at(rng.randi_range(0, ids.size() - 1))
+	return ids.map(func(id): return {"id": id, "label": ATTACK_LABELS[id]})
+
+
+# where an attack comes down, as (the defenders' right, metres from the net); "right" is the hitter's x
+func _aim(card: String, right: float) -> Vector2:
+	var near := signf(right) if right != 0 else 1.0
+	match card:
+		"straight":
+			return Vector2(right + rng.randf_range(-0.5, 0.5), rng.randf_range(3.5, 8.0))
+		"cross":
+			return Vector2(-near * rng.randf_range(2.0, 3.8), rng.randf_range(3.0, 7.0))
+		"feint":
+			return Vector2(rng.randf_range(-2.0, 2.0), rng.randf_range(1.0, 2.2))
+		"long":
+			return Vector2(rng.randf_range(-3.0, 3.0), rng.randf_range(7.0, 8.5))
+	return Vector2(near * rng.randf_range(2.5, 3.8), rng.randf_range(3.0, 6.0))
+
+
+# where the players who are not blocking stand for the attack, by what they expect
+func _defence(team: int, lineup: Array, blockers: Array, hit_x: float, expect: String) -> Dictionary:
+	var line := signf(hit_x * side(team)) if hit_x != 0 else 1.0
+	var spots := {}
+	for i in 4:
+		if lineup[i] in blockers:
+			continue
+		var at := SPOTS[i]
+		match expect:
+			"straight":
+				at.x += line * 1.2
+			"cross":
+				at.x -= line * 1.2
+			"feint":
+				at.y = maxf(at.y - 2.0, 1.5)
+		spots[lineup[i]] = court(team, at.x, at.y, 0)
+	return spots
+
+
 # Who plays a ball coming down at "to": the nearest non-setter, counting from where the team stands
-# when the opponent hits it. The setter takes it only if no one else can get there. A dig leaves
+# when the ball is hit ("spots" for those who moved to defend). The setter takes it only if no one else can get there. A dig leaves
 # out the players who are blocking.
 func _receiver(team: int, lineup: Array, to: Vector3, reach: float, blockers := [], hit_x := 0.0,
-		dig := false) -> int:
+		dig := false, spots := {}) -> int:
 	var gaps := {}
 	for i in 4:
 		var block := blockers.find(lineup[i])
 		if dig and block >= 0:
 			continue
-		var at := block_spot(team, hit_x, block) if block >= 0 else court(team, SPOTS[i].x, SPOTS[i].y, 0)
+		var at: Vector3 = spots.get(lineup[i], court(team, SPOTS[i].x, SPOTS[i].y, 0))
+		if block >= 0:
+			at = block_spot(team, hit_x, block)
 		gaps[lineup[i]] = Vector2(at.x - to.x, at.z - to.z).length()
 	var best := -1
 	for p: int in gaps:
@@ -199,9 +336,10 @@ func _receiver(team: int, lineup: Array, to: Vector3, reach: float, blockers := 
 
 
 func _touch(rally: Dictionary, team: int, player: int, action: String, at: Vector3, to: Vector3,
-		blockers := []) -> void:
-	rally.events.append({"team": team, "player": player, "action": action, "at": at, "to": to,
-			"blockers": blockers})
+		extra := {}) -> void:
+	var event := {"team": team, "player": player, "action": action, "at": at, "to": to, "blockers": []}
+	event.merge(extra, true)
+	rally.events.append(event)
 
 
 func _end(rally: Dictionary, team: int, reason: String) -> void:
@@ -209,8 +347,7 @@ func _end(rally: Dictionary, team: int, reason: String) -> void:
 	rally.reason = reason
 
 
-func _roll(what: String) -> Variant:
-	var table: Dictionary = ODDS[what]
+func _roll(table: Dictionary) -> Variant:
 	return table.keys()[rng.rand_weighted(PackedFloat32Array(table.values()))]
 
 

@@ -1,4 +1,5 @@
-# Court screen: plays back an automatic 4v4 match simulated by match.gd. No input.
+# Court screen: plays a 4v4 match simulated by match.gd. The near team's decisions are cards: the
+# simulation waits, the screen plays up to that moment and slows while the cards are out.
 extends Node3D
 
 const Rules := preload("res://match.gd")
@@ -39,6 +40,7 @@ const AIRBORNE := 0.6  # extra seconds of ball flight for a toucher still in the
 const BALL_SHEET := preload("res://sprites/ball_sheet.png")  # one spin, 16 px frames
 const BALL_SIZE := 0.6   # metres; oversized so it reads on a phone
 const SPIN_FPS := 16.0
+const DECIDE := 3.0    # real seconds to tap a card
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
@@ -55,8 +57,21 @@ var shadow: MeshInstance3D
 var mark: MeshInstance3D  # where the ball first touched the floor
 var score_label: Label
 var note_label: Label
+var pass_label: Label  # how good the last pass was, clear of the cards
 var action := ""  # the touch whose ball is in the air; "held" and "toss" before a serve
 var touch := {}   # its event
+var cards: HBoxContainer  # the card buttons of the decision under way
+var clock: ProgressBar    # its time left
+var choice := -1          # the tapped card
+var log_path := "user://decisions.csv"
+var decisions := 0        # cards applied for the player's team, and how many the player tapped
+var tapped := 0
+var playing := {}         # the rally on screen
+var shown := 0            # its touches already played
+var takeoff := Vector3.ZERO  # where the server leaves the floor, once the ball is held
+var held := Vector3.ZERO
+var contact := Vector3.ZERO  # where the server's hand meets the ball
+var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
 
 
 func _ready() -> void:
@@ -66,18 +81,53 @@ func _ready() -> void:
 	_build_ball()
 	score_label = _build_label(Control.PRESET_TOP_WIDE, Control.GROW_DIRECTION_END)
 	note_label = _build_label(Control.PRESET_BOTTOM_WIDE, Control.GROW_DIRECTION_BEGIN)
+	pass_label = _build_label(Control.PRESET_TOP_WIDE, Control.GROW_DIRECTION_END)
+	pass_label.position.y += 250  # under the score
+	_build_cards()
 	game.rng.seed = seed_value
+	game.chooser = _ask
+	game.decided.connect(_record)
 	_play()
 
 
 func _play() -> void:
 	while game.winner < 0:
 		_show_score(game.points, game.sets)  # before play_rally, which already scores
-		await _show_rally(game.play_rally())
-	note_label.text = "%s WINS %d - %d" % [NAMES[game.winner], game.sets[game.winner], game.sets[1 - game.winner]]
+		var rally: Dictionary = await game.play_rally()
+		await _show_rally(rally)
+	note_label.text = "%s WINS %d - %d\nYOUR PICKS %d / %d (%d%%)" % [NAMES[game.winner],
+			game.sets[game.winner], game.sets[1 - game.winner], tapped, decisions,
+			roundi(100.0 * tapped / maxi(decisions, 1))]
 
 
-func _show_rally(rally: Dictionary) -> void:
+func _record(kind: String, card: String, by_player: bool) -> void:
+	decisions += 1
+	tapped += int(by_player)
+	var file := FileAccess.open(log_path, FileAccess.READ_WRITE)
+	if not file:
+		file = FileAccess.open(log_path, FileAccess.WRITE)
+	if not file:
+		push_warning("decision log: %s" % error_string(FileAccess.get_open_error()))
+		return
+	file.seek_end()
+	file.store_csv_line([Time.get_datetime_string_from_system(), kind, card, "player" if by_player else "auto"])
+
+
+# the rules wait here for a card: play the rally up to the decision, then show the cards
+func _ask(_kind: String, options: Array, pending: Dictionary, rally: Dictionary) -> int:
+	_begin(rally)
+	if rally.events.is_empty():  # the serve: the ball is in the server's hand
+		await _prepare_serve(rally, pending)
+		return await _decide(options)
+	return await _advance(rally, pending, options)
+
+
+func _begin(rally: Dictionary) -> void:
+	if is_same(rally, playing):
+		return
+	playing = rally
+	shown = 0
+	takeoff = Vector3.ZERO
 	note_label.text = ""
 	mark.visible = false
 	for team in 2:
@@ -88,26 +138,44 @@ func _show_rally(rally: Dictionary) -> void:
 				p.position = _base(team, spot)
 			p.visible = spot >= 0
 	_place_shadows()
+
+
+# Plays the touches not yet on screen. "pending" is the touch after the last of them; with "options"
+# that last flight carries the decision. Returns the tapped card or -1.
+func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 	var events: Array = rally.events
-	var contact := await _serve(rally)
-	var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
-	for i in events.size():
-		var e: Dictionary = events[i]
-		var next: Dictionary = events[i + 1] if i + 1 < events.size() else {}
+	var pick := -1
+	if shown == 0:
+		if takeoff == Vector3.ZERO:
+			await _prepare_serve(rally, events[0])
+		await _toss()
+	while shown < events.size():
+		var e: Dictionary = events[shown]
+		var next: Dictionary = events[shown + 1] if shown + 1 < events.size() else pending
 		action = e.action
 		touch = e
+		pass_label.text = ("A PASS" if e.pass == "A" else "ROUGH PASS") if e.has("pass") else ""
 		var flight: Array = FLIGHT[action]
 		var toucher := _toucher(next)
 		var seconds: float = flight[0]
 		if toucher and toucher.position.y > 0 and next.action != "block":
 			seconds += AIRBORNE  # they must land before they can run
-		var from: Vector3 = contact if i == 0 else e.at
+		var from: Vector3 = contact if shown == 0 else e.at
 		var moves := _moves(rally, e, next)
 		if not next and e.to.y < 0.5:  # heading for the floor
 			_chase(moves, e.to, seconds)
 		heading = Vector3(e.to.x - from.x, 0, e.to.z - from.z) / seconds * BOUNCE_KEEP
-		await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), moves, toucher)
-	var last: Vector3 = events[-1].to
+		shown += 1
+		pick = await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), moves, toucher,
+				options if shown == events.size() else [])
+	return pick
+
+
+func _show_rally(rally: Dictionary) -> void:
+	_begin(rally)
+	await _advance(rally, {})
+	pass_label.text = ""
+	var last: Vector3 = rally.events[-1].to
 	if last.y > 0.5:  # stopped by the net: drop to the floor
 		var down := Vector3(last.x, 0.1, last.z)
 		await _fly(last, down, 0.4, 0.0, {})
@@ -132,31 +200,56 @@ func _show_rally(rally: Dictionary) -> void:
 	await get_tree().create_timer(1.5).timeout
 
 
-# Everyone takes position, then the server holds the ball, tosses it, steps in and jumps. The toss
-# ends on the raised hand, where the serve flight starts. Returns that point.
-func _serve(rally: Dictionary) -> Vector3:
-	var serve: Dictionary = rally.events[0]
+# everyone takes position and the server holds the ball
+func _prepare_serve(rally: Dictionary, serve: Dictionary) -> void:
 	var server := _toucher(serve)
 	var side := Rules.side(serve.team)
 	var moves := _moves(rally, {}, serve)
-	var takeoff: Vector3 = moves[server]  # behind the end line, already at jump height
+	takeoff = moves[server]  # behind the end line, already at jump height
 	var ready := Vector3(takeoff.x, 0, takeoff.z + side * APPROACH)
 	moves[server] = ready
-	var held := ready + Vector3(side * HOLD.x, HOLD.y, -side * HOLD.z)
+	held = ready + Vector3(side * HOLD.x, HOLD.y, -side * HOLD.z)
 	# The point SERVE_HEIGHT up on the camera's line of sight to the raised hand. The rules' own point
 	# (2.8 m up, straight ahead of the server) shows at the server's chest on this camera.
 	var cam := get_viewport().get_camera_3d()
 	var hand := takeoff + cam.basis.x * (-side * HAND.x) + cam.basis.y * HAND.y
-	var contact := cam.position.lerp(hand, (cam.position.y - SERVE_HEIGHT) / (cam.position.y - hand.y))
+	contact = cam.position.lerp(hand, (cam.position.y - SERVE_HEIGHT) / (cam.position.y - hand.y))
 	ball.visible = false
 	await _fly(held, held, 1.6, 0.0, moves, server)
 	ball.visible = true
 	action = "held"
 	await _fly(held, held, 0.5, 0.0, {})
+
+
+# the server tosses, steps in and jumps; the toss ends on the raised hand, where the serve flight starts
+func _toss() -> void:
+	var server := _toucher(playing.events[0])
 	action = "toss"
 	server.animation = "backswing_" + server.get_meta("side")
 	await _fly(held, contact, TOSS[0], TOSS[1], {server: takeoff}, server)
-	return contact
+
+
+# shows the cards until one is tapped or DECIDE real seconds pass
+func _decide(options: Array) -> int:
+	choice = -1
+	for i in options.size():
+		var button := Button.new()
+		button.text = options[i].label
+		button.custom_minimum_size = Vector2(330, 170)  # low enough to leave the server in sight
+		button.add_theme_font_size_override("font_size", 44)
+		button.pressed.connect(func(): choice = i)
+		cards.add_child(button)
+	cards.get_parent().visible = true
+	var left := DECIDE
+	while choice < 0 and left > 0:
+		clock.value = left
+		await get_tree().process_frame
+		left -= get_process_delta_time() / Engine.time_scale
+	cards.get_parent().visible = false
+	for button in cards.get_children():
+		cards.remove_child(button)
+		button.queue_free()
+	return choice
 
 
 # Poses everyone for the flight that follows touch "now" and returns where each player runs to
@@ -175,6 +268,8 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 			moves[p] = p.position
 			poses[p] = "block"
 		poses[_player(now.team, now.player)] = TOUCH_POSE[now.action]
+		for id in now.get("defence", {}):  # move to what they expect
+			moves[_player(1 - now.team, id)] = now.defence[id]
 		if now.action == "serve":  # the receiving setter goes to the net once it is hit
 			moves[_player(1 - now.team, Rules.SETTER)] = Rules.court(1 - now.team, SETTING.x, SETTING.y, 0)
 	if next:
@@ -187,7 +282,7 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 			var other: int = 1 - next.team
 			for i in next.blockers.size():
 				var blocker := _player(other, next.blockers[i])
-				moves[blocker] = Rules.block_spot(other, next.at.x, i) + Vector3.UP * JUMP.block
+				moves[blocker] = Rules.block_spot(other, next.block_x, i) + Vector3.UP * JUMP.block
 				poses[blocker] = "block"
 	for p: AnimatedSprite3D in moves:  # come down where you are; walk off on the next flight
 		if p.position.y > 0 and moves[p].y == 0 and p != _toucher(next):
@@ -215,7 +310,7 @@ func _chase(moves: Dictionary, spot: Vector3, seconds: float) -> void:
 
 
 func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary,
-		toucher: AnimatedSprite3D = null) -> void:
+		toucher: AnimatedSprite3D = null, options := []) -> int:
 	var start := {}
 	var runs := {}
 	for p in moves:
@@ -237,7 +332,14 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 		_hide_ball()
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
-	await tween.finished
+	var pick := -1
+	if not options.is_empty():  # slow motion: the flight lasts as long as the time to decide
+		tween.set_speed_scale(seconds / DECIDE)
+		pick = await _decide(options)
+		tween.set_speed_scale(1.0)
+	if tween.is_running():
+		await tween.finished
+	return pick
 
 
 # When a run starts and how long it lasts, in seconds of a flight. Players land before they run and
@@ -375,6 +477,25 @@ func _build_ball() -> void:
 	mark.visible = false
 	ball.visible = false
 	shadow.visible = false
+
+
+func _build_cards() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var column := VBoxContainer.new()
+	column.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE, Control.PRESET_MODE_MINSIZE, 16)
+	column.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	column.visible = false
+	layer.add_child(column)
+	clock = ProgressBar.new()
+	clock.max_value = DECIDE
+	clock.step = 0
+	clock.show_percentage = false
+	clock.custom_minimum_size.y = 24
+	column.add_child(clock)
+	cards = HBoxContainer.new()
+	cards.alignment = BoxContainer.ALIGNMENT_CENTER
+	column.add_child(cards)
 
 
 func _build_label(preset: Control.LayoutPreset, grow: Control.GrowDirection) -> Label:
