@@ -37,6 +37,7 @@ const NEAR_PULL := 0.85
 var seed_value := randi()
 var game := Rules.new()
 var players: Array[AnimatedSprite3D] = []  # five per team in Rules.ROLES order, near team first
+var player_shadows: Array[MeshInstance3D] = []  # same order as "players"
 var ball: Sprite3D
 var ball_lens := Node3D.new()  # the ball's parent; "ball.position" stays in court coordinates
 var shadow: MeshInstance3D
@@ -73,6 +74,7 @@ func _show_rally(rally: Dictionary) -> void:
 			if spot >= 0 and not p.visible:  # libero swap
 				p.position = _base(team, spot)
 			p.visible = spot >= 0
+	_place_shadows()
 	var events: Array = rally.events
 	ball.visible = false
 	await _fly(events[0].at, events[0].at, 1.6, 0.0, _moves(rally, {}, events[0]), _toucher(events[0]))
@@ -160,6 +162,7 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 			if start[p] != moves[p]:  # else stay as is, on the floor or held in the air
 				at.y = _height(start[p].y, moves[p].y, t * seconds, seconds)
 			p.position = at
+		_place_shadows()
 		_hide_ball()
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
@@ -184,6 +187,13 @@ func _height(a: float, b: float, time: float, seconds: float) -> float:
 	var fallen := minf(time / JUMP_TIME, 1)
 	var risen := clampf((time - seconds) / JUMP_TIME + 1, 0, 1)
 	return a * (1 - fallen * fallen) + b * risen * (2 - risen)
+
+
+# Shadows are children of the court, not of the players: a near player is drawn pulled toward the camera.
+func _place_shadows() -> void:
+	for i in players.size():
+		player_shadows[i].position = Vector3(players[i].position.x, 0.02, players[i].position.z)
+		player_shadows[i].visible = players[i].visible
 
 
 # The ball draws over everything unless a player it is behind overlaps it. Players stand upright, so
@@ -237,6 +247,10 @@ func _build_players() -> void:
 	near.position = get_viewport().get_camera_3d().position * (1 - NEAR_PULL)
 	near.scale = Vector3.ONE * NEAR_PULL
 	add_child(near)
+	var disc := CylinderMesh.new()  # about one player wide
+	disc.top_radius = 0.45
+	disc.bottom_radius = 0.45
+	disc.height = 0.01
 	for team in 2:
 		var frames := [_build_frames(SHEETS[team][0]), _build_frames(SHEETS[team][1])]
 		for id in Rules.ROLES.size():
@@ -252,6 +266,9 @@ func _build_players() -> void:
 			p.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
 			(near if team == 0 else self).add_child(p)
 			players.append(p)
+			var shade := _mesh(disc, Vector3.ZERO, Color(0, 0, 0, 0.35))
+			shade.visible = false
+			player_shadows.append(shade)
 
 
 func _build_frames(sheet: Texture2D) -> SpriteFrames:

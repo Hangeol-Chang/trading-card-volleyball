@@ -224,6 +224,14 @@ func _check_scene() -> void:
 			if action != "":
 				_expect(on.size() == 4, "four players per side")
 				_expect(on.all(func(p): return p.position.z * Rules.side(team) > 0), "players stay on their side")
+		for i in main.players.size():  # a flat shadow on the floor, under each player on court
+			var p: AnimatedSprite3D = main.players[i]
+			var disc: MeshInstance3D = main.player_shadows[i]
+			_expect(disc.visible == p.visible, "a shadow for each player on court, none for the bench")
+			if p.visible:
+				var at := disc.global_position
+				_expect(Vector2(at.x, at.z).distance_to(Vector2(p.position.x, p.position.z)) < 0.01 and at.y < 0.05,
+						"shadow stays on the floor under the player: %s for %s" % [at, p.position])
 		for name: String in wanted.keys():
 			if wanted[name][0] == current and Time.get_ticks_msec() - since >= wanted[name][1] * 1000:
 				await _shot(shots[0], name)
