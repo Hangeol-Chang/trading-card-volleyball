@@ -25,6 +25,9 @@ const SPRINT := 2.0  # how much quicker than unhurried a player may run to be ea
 const EARLY := 0.2   # seconds a player waits under the ball
 const SETTLE := 0.05 # standing still between a run and a jump
 const AIRBORNE := 0.6  # extra seconds of ball flight for a toucher still in the air
+const BALL_SHEET := preload("res://sprites/ball_sheet.png")  # one spin, 16 px frames
+const BALL_SIZE := 0.44  # metres; oversized so it reads on a phone
+const SPIN_FPS := 16.0
 const NET_CLEARANCE := 2.6
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
 # this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
@@ -33,7 +36,7 @@ const NEAR_PULL := 0.85
 var seed_value := randi()
 var game := Rules.new()
 var players: Array[AnimatedSprite3D] = []  # five per team in Rules.ROLES order, near team first
-var ball: MeshInstance3D
+var ball: Sprite3D
 var shadow: MeshInstance3D
 var score_label: Label
 var note_label: Label
@@ -147,6 +150,8 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 		ball.position = from.lerp(to, t) + Vector3.UP * arc * 4 * t * (1 - t)
 		shadow.position = Vector3(ball.position.x, 0.02, ball.position.z)
 		shadow.visible = ball.visible
+		if from != to:  # in flight
+			ball.frame = int(t * seconds * SPIN_FPS) % ball.hframes
 		for p: AnimatedSprite3D in moves:
 			var run: Vector2 = runs[p]
 			var at: Vector3 = start[p].lerp(moves[p], smoothstep(run.x, run.x + run.y, t * seconds))
@@ -238,13 +243,15 @@ func _build_frames(sheet: Texture2D) -> SpriteFrames:
 
 
 func _build_ball() -> void:
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.22  # oversized so it reads on a phone
-	sphere.height = 0.44
-	ball = _mesh(sphere, Vector3.ZERO, Color("ffe14d"))
-	var mat: StandardMaterial3D = ball.material_override
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA  # drawn after the players
-	mat.no_depth_test = true  # always visible, even behind a player or the net
+	ball = Sprite3D.new()
+	ball.texture = BALL_SHEET
+	ball.hframes = BALL_SHEET.get_width() / BALL_SHEET.get_height()
+	ball.pixel_size = BALL_SIZE / BALL_SHEET.get_height()
+	ball.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	ball.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	ball.no_depth_test = true  # always visible, even behind a player or the net
+	ball.render_priority = 1   # drawn after the players and the net
+	add_child(ball)
 	var disc := CylinderMesh.new()
 	disc.top_radius = 0.22
 	disc.bottom_radius = 0.22

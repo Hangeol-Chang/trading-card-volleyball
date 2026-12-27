@@ -153,6 +153,7 @@ func _check_scene() -> void:
 	var landed := {}  # players who came down during this flight
 	var chased := {}  # and ran in the same flight
 	var touch := {}
+	var spin := {}  # ball frames seen
 	var seen := {}
 	var reasons := {}
 	var current := ""
@@ -177,6 +178,8 @@ func _check_scene() -> void:
 			current = action
 			since = Time.get_ticks_msec()
 		seen[action] = true
+		if action != "" and action != "point":
+			spin[main.ball.frame] = true
 		if shots.is_empty():
 			if not is_same(main.touch, touch):
 				if main.touch:
@@ -225,6 +228,9 @@ func _check_scene() -> void:
 				wanted.erase(name)
 				if wanted.is_empty():
 					Engine.time_scale = 40.0  # motion is only checked without screenshots
+	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
+	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST and main.ball.no_depth_test,
+			"a pixel ball in front of everything")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
 	for action in ["serve", "receive", "set", "attack"]:
 		_expect(seen.has(action), "screen shows " + action)
