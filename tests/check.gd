@@ -23,6 +23,7 @@ func _expect(ok: bool, what: String) -> void:
 
 func _run() -> void:
 	_check_rules()
+	_check_kits()
 	_check_matches()
 	await _check_occlusion()
 	await _check_scene()
@@ -64,6 +65,31 @@ func _check_rules() -> void:
 	g.libero = [false, false]
 	g.rotation[1] = [0, 1, 2, 3]
 	_expect(g.on_court(1) == [0, 1, 2, 3], "libero is optional")
+
+
+# a libero sheet is its team sheet, pixel for pixel, with the two kit colours exchanged
+func _check_kits() -> void:
+	var black := Color("26232b")
+	var orange := Color("ff7a1a")
+	var white := Color("f4f2ee")
+	var sky := Color("8ecdf2")
+	var pairs := [["black_orange", "orange_black", black, orange], ["white_skyblue", "skyblue_white", white, sky]]
+	for pair in pairs:
+		var team: Image = load("res://sprites/team_%s_sheet.png" % pair[0]).get_image()
+		var libero: Image = load("res://sprites/team_%s_sheet.png" % pair[1]).get_image()
+		_expect(team.get_size() == libero.get_size(), "%s: same sheet size" % pair[1])
+		var count := {pair[2]: 0, pair[3]: 0}  # exchanged pixels, by their colour on the team sheet
+		for y in team.get_height():
+			for x in team.get_width():
+				var a := team.get_pixel(x, y)
+				var b := libero.get_pixel(x, y)
+				if a.is_equal_approx(b):
+					continue
+				var main: bool = a.is_equal_approx(pair[2]) and b.is_equal_approx(pair[3])
+				_expect(main or a.is_equal_approx(pair[3]) and b.is_equal_approx(pair[2]),
+						"%s: only the kit colours are exchanged, %s -> %s at %d,%d" % [pair[1], a, b, x, y])
+				count[pair[2] if main else pair[3]] += 1
+		_expect(count[pair[2]] > 100 and count[pair[3]] > 100, "%s: both colours exchanged %s" % [pair[1], count])
 
 
 func _check_matches() -> void:

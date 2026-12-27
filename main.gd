@@ -2,10 +2,10 @@
 extends Node3D
 
 const Rules := preload("res://match.gd")
-# [team][libero?]; near team = black/orange, far team = white/sky blue, liberos in the spare colours
+# [team][libero?]; near team = black/orange, far team = white/sky blue, liberos in the team kit with its colours swapped
 const SHEETS := [
-	[preload("res://sprites/team_black_orange_sheet.png"), preload("res://sprites/team_lightgreen_black_sheet.png")],
-	[preload("res://sprites/team_white_skyblue_sheet.png"), preload("res://sprites/team_white_purple_sheet.png")],
+	[preload("res://sprites/team_black_orange_sheet.png"), preload("res://sprites/team_orange_black_sheet.png")],
+	[preload("res://sprites/team_white_skyblue_sheet.png"), preload("res://sprites/team_skyblue_white_sheet.png")],
 ]
 const SIDES: Array[String] = ["back", "front"]  # per team: the near team is seen from behind
 const ROWS: Array[String] = ["front", "back"]   # sheet row order

@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://5qsqepmorjde"
-path="res://.godot/imported/team_lightgreen_black_sheet.png-6217e44b206b92fab1034cdbad28f973.ctex"
+uid="uid://dp4mlphny4dr7"
+path="res://.godot/imported/team_orange_black_sheet.png-a8f50cbae6e26662cee25c7bd02e6808.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://sprites/team_lightgreen_black_sheet.png"
-dest_files=["res://.godot/imported/team_lightgreen_black_sheet.png-6217e44b206b92fab1034cdbad28f973.ctex"]
+source_file="res://sprites/team_orange_black_sheet.png"
+dest_files=["res://.godot/imported/team_orange_black_sheet.png-a8f50cbae6e26662cee25c7bd02e6808.ctex"]
 
 [params]
 

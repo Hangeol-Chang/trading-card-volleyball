@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://00gqkim7vy8q"
-path="res://.godot/imported/team_white_purple_sheet.png-a5a7c21c73232eca54e1c887750a2e52.ctex"
+uid="uid://dnp7nh5sfqxd8"
+path="res://.godot/imported/team_skyblue_white_sheet.png-3924a675f71c0bb6f745cf12cee3f90f.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://sprites/team_white_purple_sheet.png"
-dest_files=["res://.godot/imported/team_white_purple_sheet.png-a5a7c21c73232eca54e1c887750a2e52.ctex"]
+source_file="res://sprites/team_skyblue_white_sheet.png"
+dest_files=["res://.godot/imported/team_skyblue_white_sheet.png-3924a675f71c0bb6f745cf12cee3f90f.ctex"]
 
 [params]
 
