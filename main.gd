@@ -26,7 +26,7 @@ const EARLY := 0.2   # seconds a player waits under the ball
 const SETTLE := 0.05 # standing still between a run and a jump
 const AIRBORNE := 0.6  # extra seconds of ball flight for a toucher still in the air
 const BALL_SHEET := preload("res://sprites/ball_sheet.png")  # one spin, 16 px frames
-const BALL_SIZE := 0.44  # metres; oversized so it reads on a phone
+const BALL_SIZE := 0.6   # metres; oversized so it reads on a phone
 const SPIN_FPS := 16.0
 const NET_CLEARANCE := 2.6
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
@@ -253,8 +253,8 @@ func _build_ball() -> void:
 	ball.render_priority = 1   # drawn after the players and the net
 	add_child(ball)
 	var disc := CylinderMesh.new()
-	disc.top_radius = 0.22
-	disc.bottom_radius = 0.22
+	disc.top_radius = BALL_SIZE / 2
+	disc.bottom_radius = BALL_SIZE / 2
 	disc.height = 0.01
 	shadow = _mesh(disc, Vector3.ZERO, Color(0, 0, 0, 0.35))
 	ball.visible = false
