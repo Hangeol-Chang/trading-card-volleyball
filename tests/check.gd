@@ -8,6 +8,7 @@ const STILL := 1e-5  # metres per frame
 
 var failed := false
 var scene_checked := false
+var occlusion_checked := false
 
 
 func _initialize() -> void:
@@ -23,8 +24,9 @@ func _expect(ok: bool, what: String) -> void:
 func _run() -> void:
 	_check_rules()
 	_check_matches()
+	await _check_occlusion()
 	await _check_scene()
-	_expect(scene_checked, "scene check ran to the end")  # a script error only aborts it
+	_expect(scene_checked and occlusion_checked, "scene checks ran to the end")  # a script error only aborts them
 	print("FAILED" if failed else "OK")
 	quit(1 if failed else 0)
 
@@ -229,8 +231,7 @@ func _check_scene() -> void:
 				if wanted.is_empty():
 					Engine.time_scale = 40.0  # motion is only checked without screenshots
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
-	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST and main.ball.no_depth_test,
-			"a pixel ball in front of everything")
+	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
 	for action in ["serve", "receive", "set", "attack"]:
 		_expect(seen.has(action), "screen shows " + action)
@@ -241,6 +242,40 @@ func _check_scene() -> void:
 	if not shots.is_empty():
 		await _shot(shots[0], "match_end")
 	scene_checked = true
+
+
+# a player covers the ball only when the ball is farther down the court than that player
+func _check_occlusion() -> void:
+	var main: Node = load("res://main.tscn").instantiate()
+	main.seed_value = 1
+	root.add_child(main)
+	await process_frame
+	var cam := root.get_camera_3d()
+	# [what, team, player, ball, hidden]
+	for case in [
+		["HOME receive", 0, Vector3(0, 0, 5), Vector3(0, 0.8, 4.7), true],
+		["ball before a HOME player", 0, Vector3(0, 0, 5), Vector3(0, 0.8, 5.3), false],
+		["ball behind an AWAY player", 1, Vector3(0, 0, -5), Vector3(0, 0.8, -5.3), true],
+		["AWAY receive", 1, Vector3(0, 0, -5), Vector3(0, 0.8, -4.7), false],
+		["HOME spike", 0, Vector3(0, 0.9, 1.1), Vector3(0, 2.9, 0.8), true],
+		["ball across the net", 0, Vector3(0, 0, 5), Vector3(0, 1.0, -1), false],
+		["ball beside a player", 0, Vector3(0, 0, 5), Vector3(3, 0.8, 4.7), false],
+	]:
+		for p in main.players:
+			p.visible = false
+		var p: AnimatedSprite3D = main._player(case[1], 0)
+		p.visible = true
+		p.position = case[2]
+		main.ball.position = case[3]
+		main._hide_ball()
+		var depth := func(node: Node3D) -> float: return -cam.to_local(node.global_position).z
+		var hidden: bool = not main.ball.no_depth_test and depth.call(main.ball) > depth.call(p)
+		var over: bool = main.ball.no_depth_test or depth.call(main.ball) < depth.call(p)
+		_expect(hidden if case[4] else over, "%s: hidden %s" % [case[0], case[4]])
+		_expect(cam.unproject_position(main.ball.global_position).distance_to(cam.unproject_position(case[3])) < 0.5,
+				"%s: the ball stays on its spot of the screen" % case[0])
+	main.queue_free()
+	occlusion_checked = true
 
 
 # the frame a touch happens: the toucher is in place, and waiting unless the flight before was short

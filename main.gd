@@ -28,6 +28,7 @@ const AIRBORNE := 0.6  # extra seconds of ball flight for a toucher still in the
 const BALL_SHEET := preload("res://sprites/ball_sheet.png")  # one spin, 16 px frames
 const BALL_SIZE := 0.6   # metres; oversized so it reads on a phone
 const SPIN_FPS := 16.0
+const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
 # this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
@@ -37,6 +38,7 @@ var seed_value := randi()
 var game := Rules.new()
 var players: Array[AnimatedSprite3D] = []  # five per team in Rules.ROLES order, near team first
 var ball: Sprite3D
+var ball_lens := Node3D.new()  # the ball's parent; "ball.position" stays in court coordinates
 var shadow: MeshInstance3D
 var score_label: Label
 var note_label: Label
@@ -158,6 +160,7 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 			if start[p] != moves[p]:  # else stay as is, on the floor or held in the air
 				at.y = _height(start[p].y, moves[p].y, t * seconds, seconds)
 			p.position = at
+		_hide_ball()
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
 	await tween.finished
@@ -181,6 +184,28 @@ func _height(a: float, b: float, time: float, seconds: float) -> float:
 	var fallen := minf(time / JUMP_TIME, 1)
 	var risen := clampf((time - seconds) / JUMP_TIME + 1, 0, 1)
 	return a * (1 - fallen * fallen) + b * risen * (2 - risen)
+
+
+# The ball draws over everything unless a player it is behind overlaps it. Players stand upright, so
+# "behind" is farther down the court (smaller z) at any height. The ball then slides along the line of
+# sight to just behind that player's billboard: same picture, deeper.
+func _hide_ball() -> void:
+	var cam := get_viewport().get_camera_3d()
+	var seen := cam.to_local(ball.position)  # the camera looks down its -z
+	var behind := 0.0  # depth of the deepest player covering the ball
+	for p in players:
+		if not p.visible or p.position.z <= ball.position.z:
+			continue
+		var feet := cam.to_local(p.position)
+		# where the ball's centre falls on that player's billboard, measured from the feet
+		var at := Vector2(seen.x, seen.y) * (feet.z / seen.z) - Vector2(feet.x, feet.y)
+		var r := BALL_SIZE / 2
+		if absf(at.x) < BODY.x + r and at.y > -r and at.y < BODY.y + r:
+			behind = maxf(behind, -cam.to_local(p.global_position).z)
+	ball.no_depth_test = behind == 0.0
+	var k := (behind + 0.05) / -seen.z if behind > 0 else 1.0
+	ball_lens.position = cam.position * (1 - k)
+	ball_lens.scale = Vector3.ONE * k
 
 
 # raises an arc that would otherwise pass through the net
@@ -249,9 +274,10 @@ func _build_ball() -> void:
 	ball.pixel_size = BALL_SIZE / BALL_SHEET.get_height()
 	ball.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	ball.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	ball.no_depth_test = true  # always visible, even behind a player or the net
+	ball.no_depth_test = true  # until a player covers it, see _hide_ball
 	ball.render_priority = 1   # drawn after the players and the net
-	add_child(ball)
+	add_child(ball_lens)
+	ball_lens.add_child(ball)
 	var disc := CylinderMesh.new()
 	disc.top_radius = BALL_SIZE / 2
 	disc.bottom_radius = BALL_SIZE / 2
