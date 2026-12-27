@@ -149,6 +149,7 @@ func _check_scene() -> void:
 	var seen := {}
 	var reasons := {}
 	var current := ""
+	var before: Array = []  # the board while the rally was in the air
 	var since := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -160,8 +161,11 @@ func _check_scene() -> void:
 		if action == "" and "Point " in main.note_label.text:
 			action = "point"
 			reasons[main.note_label.text] = true
-			var score: Array = main.score_label.text.split("\n")
-			_expect(score.size() == 2, "score shown")
+			if current != "point":
+				_check_point(before, _board(main), 0 if "Point HOME" in main.note_label.text else 1)
+				_expect(main.players.all(func(p): return p.position.y == 0), "everyone lands before the point")
+		elif action != "":
+			before = _board(main)
 		if action != current:
 			current = action
 			since = Time.get_ticks_msec()
@@ -186,6 +190,20 @@ func _check_scene() -> void:
 	if not shots.is_empty():
 		await _shot(shots[0], "match_end")
 	scene_checked = true
+
+
+# [home points, away points, home sets, away sets]
+func _board(main: Node) -> Array:
+	var digits := RegEx.create_from_string("\\d+")
+	return digits.search_all(main.score_label.text).map(func(m): return m.get_string().to_int())
+
+
+func _check_point(before: Array, after: Array, winner: int) -> void:
+	var expected := before.duplicate()
+	expected[winner] += 1
+	if expected[winner] >= 5 and expected[winner] - expected[1 - winner] >= 2:
+		expected[2 + winner] += 1
+	_expect(after == expected, "board goes from %s to %s, shows %s" % [before, expected, after])
 
 
 func _shot(folder: String, name: String) -> void:

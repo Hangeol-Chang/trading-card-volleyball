@@ -10,7 +10,8 @@ const TARGET := 5
 const SETS_TO_WIN := 2
 # base spot of positions 1..4: metres to the team's own right, metres from the net
 const SPOTS: Array[Vector2] = [Vector2(2.5, 6), Vector2(2.5, 2), Vector2(-2.5, 2), Vector2(-2.5, 6)]
-# every random pick in a rally, as relative weights. E03 replaces these picks with card choices.
+# outcome odds as relative weights; E03 replaces these picks with card choices. Who receives, sets,
+# attacks or digs is picked evenly, and landing spots are rolled in the ranges written where used.
 const ODDS := {
 	"serve": {"net": 0.08, "out": 0.08, "ace": 0.09, "received": 0.75},
 	"attack": {"net": 0.06, "out": 0.08, "blocked": 0.25, "dug": 0.33, "kill": 0.28},
@@ -195,5 +196,5 @@ func _floor(team: int, near: float, far: float) -> Vector3:
 func _out(team: int) -> Vector3:
 	if rng.randf() < 0.5:  # long
 		return court(team, rng.randf_range(-4.0, 4.0), rng.randf_range(9.5, 10.5), 0.1)
-	var wide := rng.randf_range(4.9, 5.6) * (1 if rng.randf() < 0.5 else -1)
+	var wide := rng.randf_range(4.8, 5.0) * (1 if rng.randf() < 0.5 else -1)
 	return court(team, wide, rng.randf_range(3.0, 8.0), 0.1)

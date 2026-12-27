@@ -70,6 +70,12 @@ func _show_rally(rally: Dictionary) -> void:
 	var last: Vector3 = events[-1].to
 	if last.y > 0.5:  # stopped by the net: drop to the floor
 		await _fly(last, Vector3(last.x, 0.1, last.z), 0.4, 0.0, {})
+	var landing := {}  # blockers and attacker still in the air
+	for p in players:
+		if p.position.y > 0:
+			landing[p] = Vector3(p.position.x, 0, p.position.z)
+	if landing:
+		await _fly(ball.position, ball.position, 0.3, 0.0, landing)
 	action = ""
 	_show_score(rally.points, rally.sets)
 	note_label.text = "%s\nPoint %s" % [rally.reason, NAMES[rally.winner]]
