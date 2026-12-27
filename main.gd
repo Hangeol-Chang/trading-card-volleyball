@@ -19,7 +19,7 @@ const FLIGHT := {"serve": [1.2, 1.5], "receive": [1.0, 2.0], "set": [0.9, 1.5], 
 		"block": [0.7, 0.8]}  # seconds, arc height
 const JUMP := {"serve": 0.6, "set": 0.5, "attack": 0.9, "block": 0.8}
 const JUMP_TIME := 0.3  # seconds up, and the same down
-const APPROACH := 1.5  # metres a server steps in while the toss is in the air
+const APPROACH := 0.6  # metres a server steps in while the toss is in the air
 const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, toward the net
 const TOSS := [1.1, 1.5]  # seconds, arc height
 const HAND := Vector2(0.5, 2.1)  # a server's raised hand on the billboard: sideways and up from the feet

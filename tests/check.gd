@@ -234,7 +234,8 @@ func _check_scene() -> void:
 			var at := Vector2(spot.x, spot.y) * (feet.z / spot.z) - Vector2(feet.x, feet.y)
 			if p.get_parent() != main:  # a near player is drawn pulled: compare at the true distance
 				at /= p.get_parent().scale.x
-			_expect(absf(at.x) > 0.2 and absf(at.x) < 0.8 and at.y > 1.7 and at.y < 2.5,
+			var x: float = -at.x * Rules.side(main.touch.team)  # to the server's own hitting side
+			_expect(x > 0.2 and x < 0.8 and at.y > 1.7 and at.y < 2.5,
 					"the ball is on the raised hand at the hit: %s" % at)
 			serving = {}
 			serves += 1
