@@ -1,7 +1,12 @@
-# Run: godot --path . -s tests/check.gd [-- <screenshot folder>]   (screenshots need a window)
+# Run: godot --headless --path . -s tests/check.gd
+# Screenshots (need a window): godot --path . -s tests/check.gd -- <screenshot folder>
 extends SceneTree
 
+const Rules := preload("res://match.gd")
+const MATCHES := 500
+
 var failed := false
+var scene_checked := false
 
 
 func _initialize() -> void:
@@ -9,40 +14,180 @@ func _initialize() -> void:
 
 
 func _expect(ok: bool, what: String) -> void:
-	if not ok:
-		failed = true
-		printerr("FAIL: ", what)
+	if not ok and not failed:
+		printerr("FAIL: ", what)  # the first failure only: invariants repeat
+	failed = failed or not ok
 
 
 func _run() -> void:
-	var main: Node = load("res://main.tscn").instantiate()
-	root.add_child(main)
-	await process_frame
-	var players: Array = main.players
-	_expect(players.size() == 8, "8 players")
-	_expect(players.filter(func(p): return p.position.z > 0 and p.animation.ends_with("_back")).size() == 4, "4 back views near")
-	_expect(players.filter(func(p): return p.position.z < 0 and p.animation.ends_with("_front")).size() == 4, "4 front views far")
-	var shots := OS.get_cmdline_user_args()
-	for pose in ["idle", "ready", "block", "backswing", "turn", "idle"]:
-		if pose == "turn":
-			var seen := {}
-			for p in players:
-				seen[[p.animation, p.flip_h]] = true
-				_expect(p.sprite_frames.get_frame_texture(p.animation, 0) != null, "frame " + p.animation)
-			_expect(seen.size() == 8, "eight directions")
-		else:
-			_expect(players.all(func(p): return p.animation.begins_with(pose + "_") and not p.flip_h), "pose " + pose)
-		if not shots.is_empty():
-			for i in 3:
-				await RenderingServer.frame_post_draw
-			root.get_texture().get_image().save_png(shots[0].path_join(pose + ".png"))
-		for down in [true, false]:
-			var click := InputEventMouseButton.new()
-			click.button_index = MOUSE_BUTTON_LEFT
-			click.position = Vector2(100, 100)
-			click.pressed = down
-			Input.parse_input_event(click)
-		await process_frame
-		await process_frame
+	_check_rules()
+	_check_matches()
+	await _check_scene()
+	_expect(scene_checked, "scene check ran to the end")  # a script error only aborts it
 	print("FAILED" if failed else "OK")
 	quit(1 if failed else 0)
+
+
+func _check_rules() -> void:
+	var g := Rules.new()
+	g.points = [4, 3]
+	g.point_to(0)
+	_expect(g.sets == [1, 0] and g.points == [0, 0] and g.server == 1, "5-3 ends the set, far team serves set 2")
+
+	g = Rules.new()
+	g.points = [4, 4]
+	g.point_to(0)
+	_expect(g.sets == [0, 0] and g.points == [5, 4], "5-4 continues")
+	g.point_to(0)
+	_expect(g.sets == [1, 0], "6-4 ends the set")
+	g.points = [4, 0]
+	g.point_to(0)
+	_expect(g.winner == 0 and g.sets == [2, 0], "two sets win the match")
+	_expect(g.play_rally().is_empty(), "no rally after the match")
+	g.point_to(1)
+	_expect(g.points == [5, 0], "no points after the match")
+
+	g = Rules.new()
+	g.point_to(0)
+	_expect(g.server == 0 and g.rotation == [[0, 1, 2, 3], [0, 1, 2, 3]], "point on serve keeps server")
+	g.point_to(1)
+	_expect(g.server == 1 and g.rotation[1] == [1, 2, 3, 0] and g.rotation[0] == [0, 1, 2, 3], "side-out rotates")
+
+	g = Rules.new()
+	_expect(g.on_court(0) == [0, 1, 2, 3], "serving MB stays")
+	_expect(g.on_court(1) == [4, 1, 2, 3], "libero for the receiving back-row MB")
+	g.rotation[1] = [3, 0, 1, 2]  # MB 0 at the front, MB 2 at position 4
+	_expect(g.on_court(1) == [3, 0, 1, 4], "MB returns at the front, libero takes the other one")
+	g.libero = [false, false]
+	g.rotation[1] = [0, 1, 2, 3]
+	_expect(g.on_court(1) == [0, 1, 2, 3], "libero is optional")
+
+
+func _check_matches() -> void:
+	var reasons := {}
+	var back_attacks := 0
+	for n in MATCHES:
+		var g := Rules.new()
+		g.rng.seed = n
+		var rallies := 0
+		while g.winner < 0 and rallies < 500:
+			var server := g.server
+			var rotation := g.rotation.duplicate(true)
+			var set_count: int = g.sets[0] + g.sets[1]
+			var rally := g.play_rally()
+			rallies += 1
+			_check_rally(rally, rotation)
+			reasons[rally.reason] = true
+			for e in rally.events:
+				if e.action == "attack" and rally.lineup[e.team].find(e.player) in Rules.BACK_ROW:
+					back_attacks += 1
+			if g.sets[0] + g.sets[1] > set_count:
+				var high: int = maxi(rally.points[0], rally.points[1])
+				var low: int = mini(rally.points[0], rally.points[1])
+				_expect(high >= 5 and high - low >= 2 and (high == 5 or high - low == 2), "set score %s" % [rally.points])
+			elif g.winner < 0:
+				var expected := rotation.duplicate(true)
+				if rally.winner != server:
+					expected[rally.winner].push_back(expected[rally.winner].pop_front())
+				_expect(g.rotation == expected and g.server == rally.winner, "rotation only on side-out")
+		_expect(g.winner >= 0 and g.sets[g.winner] == 2, "match %d ends at two sets" % n)
+	_expect(reasons.size() == 8, "every way to end a rally happens: %s" % [reasons.keys()])
+	_expect(back_attacks > 0, "back-row attacks happen")
+
+	var a := Rules.new()
+	var b := Rules.new()
+	a.rng.seed = 7
+	b.rng.seed = 7
+	while a.winner < 0:
+		_expect(str(a.play_rally()) == str(b.play_rally()), "same seed, same match")
+
+
+func _check_rally(rally: Dictionary, rotation: Array) -> void:
+	for team in 2:
+		var lineup: Array = rally.lineup[team]
+		for i in 4:
+			var p: int = rotation[team][i]
+			var swap: bool = Rules.ROLES[p] == "MB" and i in Rules.BACK_ROW and not (team == rally.serving and i == 0)
+			_expect(lineup[i] == (Rules.LIBERO if swap else p), "libero replaces exactly the back-row MB")
+	var events: Array = rally.events
+	_expect(events[0].action == "serve" and events[0].team == rally.serving
+			and events[0].player == rally.lineup[rally.serving][0], "position 1 serves")
+	var contacts := 0
+	for i in events.size():
+		var e: Dictionary = events[i]
+		var spot: int = rally.lineup[e.team].find(e.player)
+		_expect(spot >= 0, "toucher is on court")
+		if i > 0:
+			var last: Dictionary = events[i - 1]
+			_expect(e.at == last.to, "ball is continuous")
+			_expect(e.team != last.team or e.player != last.player or last.action == "block", "no double contact")
+			if e.team != last.team:
+				contacts = 0
+		if e.action in ["receive", "set", "attack"]:
+			contacts += 1
+			_expect(contacts <= 3, "three contacts at most")
+		if e.action in ["serve", "attack", "block"]:
+			_expect(e.player != Rules.LIBERO, "libero never serves, attacks or blocks")
+		if e.action == "block":
+			_expect(spot in [1, 2], "back row never blocks")
+		for id in e.blockers:
+			_expect(rally.lineup[1 - e.team].find(id) in [1, 2], "blockers are front row")
+		if e.action == "attack" and spot in Rules.BACK_ROW:
+			_expect(e.at.z * Rules.side(e.team) >= 3.0, "back-row attack from behind 3 m")
+
+
+func _check_scene() -> void:
+	var shots := OS.get_cmdline_user_args()
+	var main: Node = load("res://main.tscn").instantiate()
+	main.seed_value = 1
+	root.add_child(main)
+	await process_frame
+	# screenshot name: [touch in the air ("point" = between rallies), seconds into it]
+	var wanted := {"serve": ["serve", 0.6], "set": ["set", 0.45], "attack": ["attack", 0.12],
+			"point": ["point", 0.3]} if not shots.is_empty() else {}
+	Engine.time_scale = 1.0 if wanted else 40.0
+	var seen := {}
+	var reasons := {}
+	var current := ""
+	var since := 0
+	var start := Time.get_ticks_msec()
+	while not " WINS " in main.note_label.text:
+		await process_frame
+		if Time.get_ticks_msec() - start > 180000:
+			_expect(false, "match finishes in time")
+			return
+		var action: String = main.action
+		if action == "" and "Point " in main.note_label.text:
+			action = "point"
+			reasons[main.note_label.text] = true
+			var score: Array = main.score_label.text.split("\n")
+			_expect(score.size() == 2, "score shown")
+		if action != current:
+			current = action
+			since = Time.get_ticks_msec()
+		seen[action] = true
+		for team in 2:
+			var on: Array = main.players.slice(team * 5, team * 5 + 5).filter(func(p): return p.visible)
+			if action != "":
+				_expect(on.size() == 4, "four players per side")
+				_expect(on.all(func(p): return p.position.z * Rules.side(team) > 0), "players stay on their side")
+		for name: String in wanted.keys():
+			if wanted[name][0] == current and Time.get_ticks_msec() - since >= wanted[name][1] * 1000:
+				await _shot(shots[0], name)
+				wanted.erase(name)
+				if wanted.is_empty():
+					Engine.time_scale = 40.0
+	for action in ["serve", "receive", "set", "attack"]:
+		_expect(seen.has(action), "screen shows " + action)
+	_expect(reasons.size() > 1, "point reasons shown")
+	var g: RefCounted = main.game
+	_expect(g.winner >= 0 and main.score_label.text.ends_with("SETS  %d - %d" % [g.sets[0], g.sets[1]]),
+			"final sets on the board")
+	if not shots.is_empty():
+		await _shot(shots[0], "match_end")
+	scene_checked = true
+
+
+func _shot(folder: String, name: String) -> void:
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png(folder.path_join(name + ".png"))
