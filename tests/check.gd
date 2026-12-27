@@ -163,6 +163,36 @@ func _check_rally(rally: Dictionary, rotation: Array) -> void:
 			_expect(rally.lineup[1 - e.team].find(id) in [1, 2], "blockers are front row")
 		if e.action == "attack" and spot in Rules.BACK_ROW:
 			_expect(e.at.z * Rules.side(e.team) >= 3.0, "back-row attack from behind 3 m")
+		if e.action == "receive":
+			_check_receiver(rally, events, i)
+
+
+# The nearest non-setter plays a receive or a dig, counting from where the team stood when the
+# opponent hit the ball. The setter plays it only when no non-setter can get there.
+func _check_receiver(rally: Dictionary, events: Array, i: int) -> void:
+	var e: Dictionary = events[i]
+	var last: Dictionary = events[i - 1]
+	var attack: Dictionary = events[i - 2] if last.action == "block" else last
+	var lineup: Array = rally.lineup[e.team]
+	var reach: float = {"serve": 11.0, "attack": 4.5, "block": 6.5}[last.action]
+	var gaps := {}
+	for spot in 4:
+		var p: int = lineup[spot]
+		var at := Vector2(Rules.SPOTS[spot].x, Rules.SPOTS[spot].y) * Rules.side(e.team)
+		var block: int = attack.blockers.find(p) if attack.action == "attack" else -1
+		if block >= 0:
+			if last.action == "attack":
+				_expect(e.player != p, "a blocker does not dig the attack")
+				continue
+			at = Vector2(attack.at.x - signf(attack.at.x) * 1.2 * block, 0.45 * Rules.side(e.team))
+		gaps[p] = at.distance_to(Vector2(e.at.x, e.at.z))
+	var others: Array = gaps.keys().filter(func(p): return p != Rules.SETTER)
+	var nearest: float = others.map(func(p): return gaps[p]).min()
+	if e.player == Rules.SETTER:
+		_expect(nearest > reach and gaps[e.player] <= reach, "setter receives only when no one else can: %s" % [gaps])
+	else:
+		_expect(gaps[e.player] <= nearest + 0.001, "the nearest non-setter receives: %s got it, %s" % [e.player, gaps])
+		_expect(nearest <= reach or gaps.get(Rules.SETTER, INF) > reach, "the setter takes what no one else can: %s" % [gaps])
 
 
 func _check_scene() -> void:
@@ -173,7 +203,7 @@ func _check_scene() -> void:
 	await process_frame
 	# screenshot name: [touch in the air ("point" = between rallies), seconds into it]
 	var wanted := {"toss": ["toss", 0.55], "serve": ["serve", 0.6], "set": ["set", 0.0], "attack": ["attack", 0.12],
-			"point": ["point", 0.3]} if not shots.is_empty() else {}
+			"mark": ["bounce", 0.5], "point": ["point", 0.3]} if not shots.is_empty() else {}
 	var last := {}   # player -> position last frame
 	var still := {}  # player -> frames since its floor position changed
 	var steps := {}  # player -> floor steps of the run under way
@@ -189,6 +219,11 @@ func _check_scene() -> void:
 	var current := ""
 	var before: Array = []  # the board while the rally was in the air
 	var since := 0
+	var hit := {}      # the flight under way: where everyone started
+	var bounce := {}   # the bounce under way
+	var setters := 0
+	var chases := 0
+	var bounces := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
 		await process_frame
@@ -239,11 +274,51 @@ func _check_scene() -> void:
 					"the ball is on the raised hand at the hit: %s" % at)
 			serving = {}
 			serves += 1
+		if action != current and shots.is_empty():
+			if current == "serve":
+				setters += int(_check_setter(main, hit))
+			if current in ["serve", "attack", "block"] and hit.event.to.y < 0.5:
+				_check_chase(main, hit)
+				chases += 1
+			if current == "bounce":
+				_expect(bounce.top > 0.6, "the ball bounces up: %s" % bounce.top)
+				var on: Vector3 = main.ball.position - bounce.spot
+				_expect(Vector2(on.x, on.z).length() > 0.3 and Vector2(on.x, on.z).dot(bounce.heading) > 0,
+						"the ball carries on: %s, heading %s" % [on, bounce.heading])
+				bounces += 1
+			if action in ["serve", "attack", "block"]:
+				hit = {"event": main.touch, "at": {}}
+				for p: AnimatedSprite3D in main.players:
+					if p.visible:
+						hit.at[p] = p.position
+				if action == "serve":
+					for spot in 4:
+						var team: int = 1 - main.touch.team
+						var id: int = main.game.rotation[team][spot]
+						if id == Rules.SETTER:  # the board may have rotated already: find the spot on screen
+							var p: AnimatedSprite3D = main._player(team, id)
+							_expect(range(4).any(func(i): return p.position.distance_to(main._base(team, i)) < 0.01),
+									"the setter waits on a rotation spot until the serve is hit: %s" % p.position)
+			if action == "bounce":
+				var to: Vector3 = main.touch.to
+				var from: Vector3 = main.touch.at
+				var heading := Vector2(to.x - from.x, to.z - from.z)
+				if to.y > 0.5:  # off the net: back the way it came
+					heading = Vector2(0, signf(to.z))
+				bounce = {"spot": Vector3(to.x, 0, to.z), "heading": heading, "top": 0.0}
+		if action == "bounce" and shots.is_empty():
+			bounce.top = maxf(bounce.top, main.ball.position.y)
+		if shots.is_empty():
+			if action == "bounce" or action == "point":
+				_expect(main.mark.visible and Vector2(main.mark.position.x - bounce.spot.x,
+						main.mark.position.z - bounce.spot.z).length() < 0.01, "one mark, where the ball first landed")
+			elif action != "":
+				_expect(not main.mark.visible, "no mark while the ball is in play: %s" % action)
 		if action != current:
 			current = action
 			since = Time.get_ticks_msec()
 		seen[action] = true
-		if action != "" and action != "point":
+		if action not in ["", "point"]:
 			spin[main.ball.frame] = true
 		if shots.is_empty():
 			if not is_same(main.touch, touch):
@@ -302,6 +377,8 @@ func _check_scene() -> void:
 				if wanted.is_empty():
 					Engine.time_scale = 40.0  # motion is only checked without screenshots
 	_expect(not shots.is_empty() or serves > 10, "serves were measured: %d" % serves)
+	_expect(not shots.is_empty() or setters > 10 and chases > 5 and bounces > 10,
+			"setter, chase and bounce were measured: %d %d %d" % [setters, chases, bounces])
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
 	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
@@ -346,8 +423,60 @@ func _check_occlusion() -> void:
 		_expect(hidden if case[4] else over, "%s: hidden %s" % [case[0], case[4]])
 		_expect(cam.unproject_position(main.ball.global_position).distance_to(cam.unproject_position(case[3])) < 0.5,
 				"%s: the ball stays on its spot of the screen" % case[0])
+	for p in main.players:
+		p.visible = false
+	var near: AnimatedSprite3D = main._player(0, 0)
+	var far: AnimatedSprite3D = main._player(0, 1)
+	near.position = Vector3(2.5, 0, 6)
+	far.position = Vector3(2.5, 0, 2)
+	near.visible = true
+	far.visible = true
+	var moves := {near: Vector3.ZERO, far: far.position}
+	main._chase(moves, Vector3(2.5, 0.1, 6.3), 0.5)
+	_expect(moves[near] == near.position and moves[far] == far.position,
+			"a ball at a player's feet: that player stands, nobody else runs: %s" % [moves.values()])
 	main.queue_free()
 	occlusion_checked = true
+
+
+# the end of a serve flight: the receiving setter is at the net, the others have not left their spots
+func _check_setter(main: Node, hit: Dictionary) -> bool:
+	var team: int = 1 - hit.event.team
+	var setter: AnimatedSprite3D = main._player(team, Rules.SETTER)
+	var receiver: AnimatedSprite3D = main._player(team, main.touch.player) if main.touch.team == team else null
+	var chaser := _chaser(main, hit) if hit.event.to.y < 0.5 else null
+	for p: AnimatedSprite3D in hit.at:
+		if main.players.find(p) / 5 == team and p not in [setter, receiver, chaser]:
+			_expect(p.position.distance_to(hit.at[p]) < 0.01, "only the setter and the receiver move: %s -> %s" % [hit.at[p], p.position])
+	if setter == chaser:
+		return false
+	var spot := Rules.court(team, 0.75, 1.45, 0)
+	_expect(setter.position.distance_to(spot) < 0.05, "the setter reaches the setting spot: %s" % setter.position)
+	return true
+
+
+# who answers a ball that is going to the floor: the nearest defender standing
+func _chaser(main: Node, hit: Dictionary) -> AnimatedSprite3D:
+	var to := Vector2(hit.event.to.x, hit.event.to.z)
+	var team := 0 if to.y > 0 else 1
+	var best: AnimatedSprite3D = null
+	for p: AnimatedSprite3D in hit.at:
+		var gap := Vector2(hit.at[p].x, hit.at[p].z).distance_to(to)
+		if main.players.find(p) / 5 == team and hit.at[p].y == 0:
+			if not best or gap < Vector2(hit.at[best].x, hit.at[best].z).distance_to(to):
+				best = p
+	return best
+
+
+func _check_chase(main: Node, hit: Dictionary) -> void:
+	var p := _chaser(main, hit)
+	var to := Vector2(hit.event.to.x, hit.event.to.z)
+	var was := Vector2(hit.at[p].x, hit.at[p].z).distance_to(to)
+	var now := Vector2(p.position.x, p.position.z).distance_to(to)
+	if was < 0.5:  # too near to run at it and fall short: stays put, and nobody runs past
+		_expect(p.position.distance_to(hit.at[p]) < 0.01, "a player at the spot stands: %s -> %s" % [hit.at[p], p.position])
+	else:
+		_expect(now < was - 0.1 and now >= 0.3, "the chaser runs and falls short: %.2f m -> %.2f m, %s" % [was, now, hit.event])
 
 
 # the frame a touch happens: the toucher is in place, and waiting unless the flight before was short

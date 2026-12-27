@@ -24,6 +24,12 @@ const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, 
 const TOSS := [1.1, 1.5]  # seconds, arc height
 const HAND := Vector2(0.5, 2.1)  # a server's raised hand on the billboard: sideways and up from the feet
 const SERVE_HEIGHT := 3.3  # metres, where the ball is when the hand meets it
+const SETTING := Vector2(0.75, 1.45)  # the setter's spot: to the team's own right, from the net
+const BOUNCES := [Vector2(1.2, 0.6), Vector2(0.55, 0.4), Vector2(0.2, 0.25)]  # height, seconds
+const BOUNCE_KEEP := 0.35  # share of its floor speed a landed ball keeps
+const NET_REBOUND := 1.5   # m/s back off the net, for a ball that dropped from it
+const CHASE_SHORT := 0.8   # metres a chaser is still short when the ball lands
+const CHASE_MIN := 0.5     # a player nearer the spot than this stands: they cannot run at it and fall short
 const SPEED := 7.0   # top m/s of an unhurried run
 const ACCEL := 14.0  # its top m/s²
 const SPRINT := 2.0  # how much quicker than unhurried a player may run to be early
@@ -46,6 +52,7 @@ var player_shadows: Array[MeshInstance3D] = []  # same order as "players"
 var ball: Sprite3D
 var ball_lens := Node3D.new()  # the ball's parent; "ball.position" stays in court coordinates
 var shadow: MeshInstance3D
+var mark: MeshInstance3D  # where the ball first touched the floor
 var score_label: Label
 var note_label: Label
 var action := ""  # the touch whose ball is in the air; "held" and "toss" before a serve
@@ -72,6 +79,7 @@ func _play() -> void:
 
 func _show_rally(rally: Dictionary) -> void:
 	note_label.text = ""
+	mark.visible = false
 	for team in 2:
 		for id in Rules.ROLES.size():
 			var p := _player(team, id)
@@ -82,6 +90,7 @@ func _show_rally(rally: Dictionary) -> void:
 	_place_shadows()
 	var events: Array = rally.events
 	var contact := await _serve(rally)
+	var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
 	for i in events.size():
 		var e: Dictionary = events[i]
 		var next: Dictionary = events[i + 1] if i + 1 < events.size() else {}
@@ -93,16 +102,29 @@ func _show_rally(rally: Dictionary) -> void:
 		if toucher and toucher.position.y > 0 and next.action != "block":
 			seconds += AIRBORNE  # they must land before they can run
 		var from: Vector3 = contact if i == 0 else e.at
-		await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), _moves(rally, e, next), toucher)
+		var moves := _moves(rally, e, next)
+		if not next and e.to.y < 0.5:  # heading for the floor
+			_chase(moves, e.to, seconds)
+		heading = Vector3(e.to.x - from.x, 0, e.to.z - from.z) / seconds * BOUNCE_KEEP
+		await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), moves, toucher)
 	var last: Vector3 = events[-1].to
 	if last.y > 0.5:  # stopped by the net: drop to the floor
-		await _fly(last, Vector3(last.x, 0.1, last.z), 0.4, 0.0, {})
+		var down := Vector3(last.x, 0.1, last.z)
+		await _fly(last, down, 0.4, 0.0, {})
+		last = down
+		heading = Vector3(0, 0, signf(down.z) * NET_REBOUND)
+	mark.position = Vector3(last.x, 0.012, last.z)
+	mark.visible = true
 	var landing := {}  # blockers and attacker still in the air
 	for p in players:
 		if p.position.y > 0:
 			landing[p] = Vector3(p.position.x, 0, p.position.z)
-	if landing:
-		await _fly(ball.position, ball.position, 0.3, 0.0, landing)
+	action = "bounce"
+	for hop: Vector2 in BOUNCES:  # the first is long enough for those in the air to come down
+		var on := last + heading * hop.y
+		await _fly(last, on, hop.y, hop.x, landing)
+		last = on
+		landing = {}
 	action = ""
 	touch = {}
 	_show_score(rally.points, rally.sets)
@@ -153,6 +175,8 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 			moves[p] = p.position
 			poses[p] = "block"
 		poses[_player(now.team, now.player)] = TOUCH_POSE[now.action]
+		if now.action == "serve":  # the receiving setter goes to the net once it is hit
+			moves[_player(1 - now.team, Rules.SETTER)] = Rules.court(1 - now.team, SETTING.x, SETTING.y, 0)
 	if next:
 		var side := Rules.side(next.team)
 		var p := _player(next.team, next.player)
@@ -163,8 +187,7 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 			var other: int = 1 - next.team
 			for i in next.blockers.size():
 				var blocker := _player(other, next.blockers[i])
-				var x: float = next.at.x - signf(next.at.x) * 1.2 * i
-				moves[blocker] = Vector3(x, JUMP.block, -side * 0.45)
+				moves[blocker] = Rules.block_spot(other, next.at.x, i) + Vector3.UP * JUMP.block
 				poses[blocker] = "block"
 	for p: AnimatedSprite3D in moves:  # come down where you are; walk off on the next flight
 		if p.position.y > 0 and moves[p].y == 0 and p != _toucher(next):
@@ -172,6 +195,23 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 	for p: AnimatedSprite3D in poses:
 		p.animation = "%s_%s" % [poses[p], p.get_meta("side")]
 	return moves
+
+
+# Sends the nearest standing player on the side the ball is falling toward after it, too late.
+func _chase(moves: Dictionary, spot: Vector3, seconds: float) -> void:
+	var to := Vector3(spot.x, 0, spot.z)
+	var chaser: AnimatedSprite3D = null
+	var gap := INF
+	for id in Rules.ROLES.size():
+		var p := _player(0 if spot.z > 0 else 1, id)
+		var distance := Vector2(p.position.x - to.x, p.position.z - to.z).length()
+		if p.visible and p.position.y == 0 and distance < gap:
+			chaser = p
+			gap = distance
+	if chaser:  # one already at the spot stays there, and no farther teammate runs past
+		var run := minf(maxf(gap - CHASE_SHORT, 0.15), SPEED * seconds / 1.5) if gap >= CHASE_MIN else 0.0
+		moves[chaser] = chaser.position.move_toward(to, run)
+		chaser.animation = "ready_" + chaser.get_meta("side")
 
 
 func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary,
@@ -331,6 +371,8 @@ func _build_ball() -> void:
 	disc.bottom_radius = BALL_SIZE / 2
 	disc.height = 0.01
 	shadow = _mesh(disc, Vector3.ZERO, Color(0, 0, 0, 0.35))
+	mark = _mesh(disc, Vector3.ZERO, Color(0.45, 0.45, 0.48, 0.9))
+	mark.visible = false
 	ball.visible = false
 	shadow.visible = false
 

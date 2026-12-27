@@ -8,10 +8,12 @@ const LIBERO := 4
 const BACK_ROW := [0, 3]  # rotation indices of positions 1 and 4; 1 and 2 are the front row
 const TARGET := 5
 const SETS_TO_WIN := 2
+# metres a player can cover while that ball is in the air
+const REACH := {"serve": 11.0, "attack": 4.5, "block": 6.5}
 # base spot of positions 1..4: metres to the team's own right, metres from the net
 const SPOTS: Array[Vector2] = [Vector2(2.5, 6), Vector2(2.5, 2), Vector2(-2.5, 2), Vector2(-2.5, 6)]
-# outcome odds as relative weights; E03 replaces these picks with card choices. Who receives, sets,
-# attacks or digs is picked evenly, and landing spots are rolled in the ranges written where used.
+# outcome odds as relative weights; E03 replaces these picks with card choices. Who sets or attacks
+# is picked evenly, and landing spots are rolled in the ranges written where used.
 const ODDS := {
 	"serve": {"net": 0.08, "out": 0.08, "ace": 0.09, "received": 0.75},
 	"attack": {"net": 0.06, "out": 0.08, "blocked": 0.25, "dug": 0.33, "kill": 0.28},
@@ -35,6 +37,11 @@ static func side(team: int) -> float:
 # a point in a team's half, seen from that team facing the net
 static func court(team: int, right: float, from_net: float, height: float) -> Vector3:
 	return Vector3(side(team) * right, height, side(team) * from_net)
+
+
+# where the i-th blocker (nearest the attack first) jumps, against an attack hit at x "hit_x"
+static func block_spot(team: int, hit_x: float, i: int) -> Vector3:
+	return Vector3(hit_x - signf(hit_x) * 1.2 * i, 0, side(team) * 0.45)
 
 
 func on_court(team: int) -> Array:
@@ -103,7 +110,7 @@ func _simulate(rally: Dictionary) -> void:
 		return
 
 	team = other
-	var receiver: int = _pick(rally.lineup[team])
+	var receiver := _receiver(team, rally.lineup[team], to, REACH.serve)
 	while true:
 		other = 1 - team
 		var lineup: Array = rally.lineup[team]
@@ -150,7 +157,7 @@ func _simulate(rally: Dictionary) -> void:
 				_end(rally, team, "Attack landed")
 				return
 			"dug":  # blockers are at the net, so someone else digs
-				receiver = _pick(rally.lineup[other].filter(func(p): return p not in blockers))
+				receiver = _receiver(other, rally.lineup[other], to, REACH.attack, blockers, hit.x, true)
 			"blocked":
 				from = to
 				var block: String = _roll("block")
@@ -165,8 +172,30 @@ func _simulate(rally: Dictionary) -> void:
 				if block != "touch":
 					_end(rally, other if block == "kill" else team, "Blocked" if block == "kill" else "Block out")
 					return
-				receiver = _pick(rally.lineup[other])  # the blocker may play it again
+				# the blocker may play it again
+				receiver = _receiver(other, rally.lineup[other], to, REACH.block, blockers, hit.x)
 		team = other
+
+
+# Who plays a ball coming down at "to": the nearest non-setter, counting from where the team stands
+# when the opponent hits it. The setter takes it only if no one else can get there. A dig leaves
+# out the players who are blocking.
+func _receiver(team: int, lineup: Array, to: Vector3, reach: float, blockers := [], hit_x := 0.0,
+		dig := false) -> int:
+	var gaps := {}
+	for i in 4:
+		var block := blockers.find(lineup[i])
+		if dig and block >= 0:
+			continue
+		var at := block_spot(team, hit_x, block) if block >= 0 else court(team, SPOTS[i].x, SPOTS[i].y, 0)
+		gaps[lineup[i]] = Vector2(at.x - to.x, at.z - to.z).length()
+	var best := -1
+	for p: int in gaps:
+		if p != SETTER and (best < 0 or gaps[p] < gaps[best]):
+			best = p
+	if gaps[best] > reach and gaps.get(SETTER, INF) <= reach:
+		return SETTER
+	return best
 
 
 func _touch(rally: Dictionary, team: int, player: int, action: String, at: Vector3, to: Vector3,
