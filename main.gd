@@ -17,7 +17,14 @@ const NAMES: Array[String] = ["HOME", "AWAY"]
 const TOUCH_POSE := {"serve": "backswing", "receive": "ready", "set": "block", "attack": "backswing", "block": "block"}
 const FLIGHT := {"serve": [1.2, 1.5], "receive": [1.0, 2.0], "set": [0.9, 1.5], "attack": [0.5, 0.0],
 		"block": [0.7, 0.8]}  # seconds, arc height
-const JUMP := {"attack": 0.9, "block": 0.8}
+const JUMP := {"set": 0.5, "attack": 0.9, "block": 0.8}
+const JUMP_TIME := 0.3  # seconds up, and the same down
+const SPEED := 7.0   # top m/s of an unhurried run
+const ACCEL := 14.0  # its top m/s²
+const SPRINT := 2.0  # how much quicker than unhurried a player may run to be early
+const EARLY := 0.2   # seconds a player waits under the ball
+const SETTLE := 0.05 # standing still between a run and a jump
+const AIRBORNE := 0.6  # extra seconds of ball flight for a toucher still in the air
 const NET_CLEARANCE := 2.6
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
 # this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
@@ -31,6 +38,7 @@ var shadow: MeshInstance3D
 var score_label: Label
 var note_label: Label
 var action := ""  # the touch whose ball is in the air
+var touch := {}   # its event
 
 
 func _ready() -> void:
@@ -62,14 +70,19 @@ func _show_rally(rally: Dictionary) -> void:
 			p.visible = spot >= 0
 	var events: Array = rally.events
 	ball.visible = false
-	await _fly(events[0].at, events[0].at, 0.8, 0.0, _moves(rally, {}, events[0]))
+	await _fly(events[0].at, events[0].at, 1.6, 0.0, _moves(rally, {}, events[0]), _toucher(events[0]))
 	ball.visible = true
 	for i in events.size():
 		var e: Dictionary = events[i]
 		var next: Dictionary = events[i + 1] if i + 1 < events.size() else {}
 		action = e.action
+		touch = e
 		var flight: Array = FLIGHT[action]
-		await _fly(e.at, e.to, flight[0], _arc(e.at, e.to, flight[1]), _moves(rally, e, next))
+		var toucher := _toucher(next)
+		var seconds: float = flight[0]
+		if toucher and toucher.position.y > 0 and next.action != "block":
+			seconds += AIRBORNE  # they must land before they can run
+		await _fly(e.at, e.to, seconds, _arc(e.at, e.to, flight[1]), _moves(rally, e, next), toucher)
 	var last: Vector3 = events[-1].to
 	if last.y > 0.5:  # stopped by the net: drop to the floor
 		await _fly(last, Vector3(last.x, 0.1, last.z), 0.4, 0.0, {})
@@ -80,6 +93,7 @@ func _show_rally(rally: Dictionary) -> void:
 	if landing:
 		await _fly(ball.position, ball.position, 0.3, 0.0, landing)
 	action = ""
+	touch = {}
 	_show_score(rally.points, rally.sets)
 	note_label.text = "%s\nPoint %s" % [rally.reason, NAMES[rally.winner]]
 	await get_tree().create_timer(1.5).timeout
@@ -104,7 +118,8 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 	if next:
 		var side := Rules.side(next.team)
 		var p := _player(next.team, next.player)
-		moves[p] = Vector3(next.at.x, JUMP.get(next.action, 0.0), next.at.z + side * 0.3)
+		if next.action != "block":  # a blocker is already up there
+			moves[p] = Vector3(next.at.x, JUMP.get(next.action, 0.0), next.at.z + side * 0.3)
 		if next.action == "attack":
 			poses[p] = "backswing"
 			var other: int = 1 - next.team
@@ -113,28 +128,54 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 				var x: float = next.at.x - signf(next.at.x) * 1.2 * i
 				moves[blocker] = Vector3(x, JUMP.block, -side * 0.45)
 				poses[blocker] = "block"
+	for p: AnimatedSprite3D in moves:  # come down where you are; walk off on the next flight
+		if p.position.y > 0 and moves[p].y == 0 and p != _toucher(next):
+			moves[p] = Vector3(p.position.x, 0, p.position.z)
 	for p: AnimatedSprite3D in poses:
 		p.animation = "%s_%s" % [poses[p], p.get_meta("side")]
 	return moves
 
 
-func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary) -> void:
+func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary,
+		toucher: AnimatedSprite3D = null) -> void:
 	var start := {}
+	var runs := {}
 	for p in moves:
 		start[p] = p.position
+		runs[p] = _run_timing(p.position, moves[p], seconds, p == toucher)
 	var step := func(t: float) -> void:
 		ball.position = from.lerp(to, t) + Vector3.UP * arc * 4 * t * (1 - t)
 		shadow.position = Vector3(ball.position.x, 0.02, ball.position.z)
 		shadow.visible = ball.visible
 		for p: AnimatedSprite3D in moves:
-			var at: Vector3 = start[p].lerp(moves[p], t)
-			# take off late, land early
-			var jump := clampf(t * 2 - 1 if moves[p].y > start[p].y else t * 2, 0, 1)
-			at.y = lerpf(start[p].y, moves[p].y, jump)
+			var run: Vector2 = runs[p]
+			var at: Vector3 = start[p].lerp(moves[p], smoothstep(run.x, run.x + run.y, t * seconds))
+			if start[p] != moves[p]:  # else stay as is, on the floor or held in the air
+				at.y = _height(start[p].y, moves[p].y, t * seconds, seconds)
 			p.position = at
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
 	await tween.finished
+
+
+# When a run starts and how long it lasts, in seconds of a flight. Players land before they run and
+# stop before they jump. The toucher also stops EARLY, unless even a sprint cannot manage that.
+func _run_timing(a: Vector3, b: Vector3, seconds: float, touches: bool) -> Vector2:
+	var begin := JUMP_TIME + SETTLE if a.y > 0 and a != b else 0.0
+	var end := seconds - (JUMP_TIME + SETTLE if b.y > 0 and a != b else 0.0)
+	var distance := Vector2(b.x - a.x, b.z - a.z).length()
+	var need := maxf(1.5 * distance / SPEED, sqrt(6 * distance / ACCEL))  # smoothstep's peaks
+	var early := seconds - EARLY - SETTLE
+	if touches and need / SPRINT <= early - begin:
+		end = minf(end, early)
+	return Vector2(begin, maxf(minf(need, end - begin), 0.01))
+
+
+# height "time" seconds into a flight: fall from a at the start, rise to b as the flight ends
+func _height(a: float, b: float, time: float, seconds: float) -> float:
+	var fallen := minf(time / JUMP_TIME, 1)
+	var risen := clampf((time - seconds) / JUMP_TIME + 1, 0, 1)
+	return a * (1 - fallen * fallen) + b * risen * (2 - risen)
 
 
 # raises an arc that would otherwise pass through the net
@@ -147,6 +188,10 @@ func _arc(from: Vector3, to: Vector3, arc: float) -> float:
 
 func _player(team: int, id: int) -> AnimatedSprite3D:
 	return players[team * Rules.ROLES.size() + id]
+
+
+func _toucher(event: Dictionary) -> AnimatedSprite3D:
+	return _player(event.team, event.player) if event else null
 
 
 func _base(team: int, spot: int) -> Vector3:

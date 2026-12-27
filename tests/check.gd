@@ -1,9 +1,10 @@
-# Run: godot --headless --path . -s tests/check.gd
+# Run: godot --headless --fixed-fps 60 --path . -s tests/check.gd
 # Screenshots (need a window): godot --path . -s tests/check.gd -- <screenshot folder>
 extends SceneTree
 
 const Rules := preload("res://match.gd")
 const MATCHES := 500
+const STILL := 1e-5  # metres per frame
 
 var failed := false
 var scene_checked := false
@@ -143,9 +144,15 @@ func _check_scene() -> void:
 	root.add_child(main)
 	await process_frame
 	# screenshot name: [touch in the air ("point" = between rallies), seconds into it]
-	var wanted := {"serve": ["serve", 0.6], "set": ["set", 0.45], "attack": ["attack", 0.12],
+	var wanted := {"serve": ["serve", 0.6], "set": ["set", 0.0], "attack": ["attack", 0.12],
 			"point": ["point", 0.3]} if not shots.is_empty() else {}
-	Engine.time_scale = 1.0 if wanted else 40.0
+	var last := {}   # player -> position last frame
+	var still := {}  # player -> frames since its floor position changed
+	var steps := {}  # player -> floor steps of the run under way
+	var runs := 0
+	var landed := {}  # players who came down during this flight
+	var chased := {}  # and ran in the same flight
+	var touch := {}
 	var seen := {}
 	var reasons := {}
 	var current := ""
@@ -155,7 +162,7 @@ func _check_scene() -> void:
 	while not " WINS " in main.note_label.text:
 		await process_frame
 		if Time.get_ticks_msec() - start > 180000:
-			_expect(false, "match finishes in time")
+			_expect(false, "match finishes in time (run with --fixed-fps 60)")
 			return
 		var action: String = main.action
 		if action == "" and "Point " in main.note_label.text:
@@ -170,6 +177,40 @@ func _check_scene() -> void:
 			current = action
 			since = Time.get_ticks_msec()
 		seen[action] = true
+		if shots.is_empty():
+			if not is_same(main.touch, touch):
+				if main.touch:
+					_check_touch(main, main.touch, touch, still)
+				touch = main.touch
+				for p in chased:  # only the next toucher has a reason to hurry off
+					_expect(touch and p == main._player(touch.team, touch.player), "a landed player does not dash off")
+				landed.clear()
+				chased.clear()
+			for p: AnimatedSprite3D in main.players:
+				if not p.visible:
+					last.erase(p)
+					continue
+				if last.has(p):
+					var step := Vector2(p.position.x - last[p].x, p.position.z - last[p].z).length()
+					if p.position.y > 0 or last[p].y > 0:
+						_expect(step < STILL, "no floor movement in the air: %s -> %s, %s after %s" % [last[p], p.position, main.action, touch])
+					if main.touch and last[p].y > 0 and p.position.y == 0:  # not between rallies
+						landed[p] = true
+					# 15 m/s; only the dig of a spike (the late ball) may be faster
+					_expect(main.action == "attack" or step < 0.25, "no snapping: %.2f m in a frame, %s" % [step, main.touch])
+					if step >= STILL:
+						if landed.has(p):
+							chased[p] = true
+						still[p] = 0
+						steps.get_or_add(p, []).append(step)
+					else:
+						still[p] = still.get(p, 0) + 1
+						var run: Array = steps.get(p, [])
+						if run.size() >= 10:
+							runs += 1
+							_expect(maxf(run[0], run[-1]) < 0.5 * run.max(), "a run speeds up and slows down: %s" % [run])
+						steps.erase(p)
+				last[p] = p.position
 		for p in main.players.slice(0, 5):  # a raised arm, about 2.1 m up a billboard leaning at 60 degrees
 			var top: float = p.global_position.z - 35 * p.pixel_size * p.global_basis.get_scale().y * sin(deg_to_rad(60))
 			_expect(not p.visible or top > 0, "near team stays in front of the net")
@@ -183,7 +224,8 @@ func _check_scene() -> void:
 				await _shot(shots[0], name)
 				wanted.erase(name)
 				if wanted.is_empty():
-					Engine.time_scale = 40.0
+					Engine.time_scale = 40.0  # motion is only checked without screenshots
+	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
 	for action in ["serve", "receive", "set", "attack"]:
 		_expect(seen.has(action), "screen shows " + action)
 	_expect(reasons.size() > 1, "point reasons shown")
@@ -193,6 +235,17 @@ func _check_scene() -> void:
 	if not shots.is_empty():
 		await _shot(shots[0], "match_end")
 	scene_checked = true
+
+
+# the frame a touch happens: the toucher is in place, and waiting unless the flight before was short
+func _check_touch(main: Node, now: Dictionary, before: Dictionary, still: Dictionary) -> void:
+	var p: AnimatedSprite3D = main._player(now.team, now.player)
+	var spot := Vector2(now.at.x, now.at.z + Rules.side(now.team) * 0.3)
+	_expect(Vector2(p.position.x, p.position.z).distance_to(spot) < 0.05, "%s: toucher is under the ball" % now.action)
+	if now.action == "serve" or before.action in ["serve", "receive", "set"]:
+		_expect(still.get(p, 0) >= 12, "%s: toucher waits 0.2 s, waited %d frames %s" % [now.action, still.get(p, 0), now])
+	if now.action in ["set", "attack", "block"]:
+		_expect(p.position.y > 0.3, "%s: toucher is in the air" % now.action)
 
 
 # [home points, away points, home sets, away sets]
