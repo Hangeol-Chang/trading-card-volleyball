@@ -1021,6 +1021,41 @@ func _check_placement_screen(app: Node) -> void:
 	await _press(app, "MATCH START")
 	_expect(app.court.game.rotation[0] == saved and not app.court.game.libero[0] and app.court.game.libero[1],
 			"the match starts in the saved positions: %s" % [app.court.game.rotation])
+	await _check_players_screen(await _restart(app))
+
+
+func _check_players_screen(app: Node) -> void:
+	var shots := OS.get_cmdline_user_args()
+	await _press(app, "PLAYER MANAGEMENT")
+	for id in 5:
+		var name: String = app.PLAYERS[id]
+		await _press(app, name)
+		var texts: Array = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
+		_expect(app.ROLE_NAMES[Rules.ROLES[id]] in texts and "POWER  %d" % Rules.STATS[id].power in texts
+				and "HEIGHT  %d cm" % Rules.STATS[id].height in texts, "role and stats of %s: %s" % [name, texts])
+		var cards := _buttons(app).size() - 6  # back and five players
+		_expect(cards == (0 if id == Rules.LIBERO else 6), "3 serves and 3 attacks, none for the libero: %d" % cards)
+		_expect(app.page.find_children("*", "LineEdit", true, false).is_empty()
+				and app.page.find_children("*", "Range", true, false).filter(func(r): return r is Slider or r is SpinBox).is_empty(),
+				"stats have no edit control")
+	await _press(app, "MB 1")
+	await _press(app, "JUMP FLOAT")  # an equipped serve
+	var offered := _buttons(app).slice(12)
+	_expect(offered == ["SAFE", "POWER", "SKY", "SIDE SPIN"], "only cards not equipped are offered: %s" % [offered])
+	if not shots.is_empty():
+		await _shot(shots[0], "players")
+	await _press(app, "SKY")
+	await _press(app, "SEAM DRIVE")
+	await _press(app, "CUT SHOT")
+	app = await _restart(app)
+	await _press(app, "PLAYER MANAGEMENT")
+	_expect(app.team.hands[0] == {"serve": ["float", "sky", "short"], "attack": ["feint", "cut", "straight"]}
+			and "SKY" in _buttons(app) and "CUT SHOT" in _buttons(app),
+			"the new cards are there after a restart: %s" % [app.team.hands[0]])
+	await _press(app, "BACK")
+	await _press(app, "MATCH START")
+	_expect(app.court.game.hands[0][0] == app.team.hands[0] and app.court.game.hands[1] == Rules.HANDS,
+			"the match uses the equipped cards of the home team only")
 	app.queue_free()
 	await process_frame
 

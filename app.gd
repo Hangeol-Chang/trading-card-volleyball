@@ -7,6 +7,7 @@ const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
 const PLAYERS: Array[String] = ["MB 1", "S", "MB 2", "OH", "L"]  # in Rules.ROLES order
 const POSITIONS: Array[String] = ["RIGHT BACK", "RIGHT FRONT", "LEFT FRONT", "LEFT BACK"]
+const ROLE_NAMES := {"MB": "MIDDLE BLOCKER", "S": "SETTER", "OH": "OUTSIDE HITTER", "L": "LIBERO"}
 const SCREENS := {"deck": "DECK", "placement": "PLACEMENT", "players": "PLAYERS"}
 
 var screen := "lobby"  # or a key of SCREENS, or "match"
@@ -15,6 +16,8 @@ var page: Control      # the lobby or team screen on screen
 var box: VBoxContainer # its rows
 var save_path := "user://team.json"
 var team: Team
+var player := 0  # the one open on the management screen
+var slot := []   # [kind, index] of the equipped card being replaced
 
 
 func _ready() -> void:
@@ -34,6 +37,7 @@ func _notification(what: int) -> void:
 
 func show_screen(to: String) -> void:
 	screen = to
+	slot = []
 	if court:
 		court.queue_free()
 		court = null
@@ -68,6 +72,8 @@ func _fill() -> void:
 	_text(SCREENS[screen], 80)
 	if screen == "placement":
 		_fill_placement()
+	elif screen == "players":
+		_fill_players()
 
 
 func _fill_placement() -> void:
@@ -84,6 +90,62 @@ func _fill_placement() -> void:
 	_button("LIBERO: %s" % ("ON" if team.libero else "OFF"), _change.bind(func(): team.libero = not team.libero))
 	if team.libero:
 		_text("The libero plays for a middle blocker in the back row")
+
+
+func _fill_players() -> void:
+	var list := _grid(5)
+	for id in PLAYERS.size():
+		var button := _button(PLAYERS[id], _open.bind(id), list)
+		button.toggle_mode = true
+		button.button_pressed = id == player
+	var role: String = Rules.ROLES[player]
+	_text(ROLE_NAMES[role], 64)
+	var stats := _grid(2)
+	for key: String in Rules.STATS[player]:
+		var unit: String = {"height": " cm", "spike_reach": " cm", "block_reach": " cm", "weight": " kg"}.get(key, "")
+		_text("%s  %d%s" % [key.to_upper().replace("_", " "), Rules.STATS[player][key], unit], 36, stats)
+	for kind: String in team.hands[player]:  # the libero has none
+		_text("%s CARDS" % kind.to_upper())
+		var row := _grid(Team.HAND)
+		for i in Team.HAND:
+			var button := _card(kind, team.hands[player][kind][i], _pick_slot.bind([kind, i]), row)
+			button.toggle_mode = true
+			button.button_pressed = slot == [kind, i]
+		if slot and slot[0] == kind:
+			_text("Replace with")
+			var others := _grid(Team.HAND)
+			for card: String in (Rules.SERVE_ODDS if kind == "serve" else Rules.ATTACK_ODDS):
+				if card not in team.hands[player][kind]:
+					_card(kind, card, _equip.bind(card), others)
+
+
+func _open(id: int) -> void:
+	player = id
+	slot = []
+	_fill()
+
+
+func _pick_slot(picked: Array) -> void:
+	slot = [] if slot == picked else picked
+	_fill()
+
+
+func _equip(card: String) -> void:
+	_change(func():
+		team.equip(player, slot[0], slot[1], card)
+		slot = [])
+
+
+# a button framed in the colour of its card kind
+func _card(kind: String, card: String, pressed: Callable, to: Node) -> Button:
+	var names: Dictionary = {"serve": Rules.SERVE_LABELS, "attack": Rules.ATTACK_LABELS}.get(kind, {})
+	var button := _button(names.get(card, card.to_upper()).replace("\n", " ").replace("_", " "), pressed, to)
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var face: StyleBoxFlat = page.theme.get_stylebox(state, "Button").duplicate()
+		face.border_color = Screen.KIND_COLOURS[kind]
+		face.set_border_width_all(10)
+		button.add_theme_stylebox_override(state, face)
+	return button
 
 
 # every change of the setup is saved at once
