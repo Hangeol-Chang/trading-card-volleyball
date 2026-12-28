@@ -3,6 +3,8 @@
 extends SceneTree
 
 const Rules := preload("res://match.gd")
+const Team := preload("res://team.gd")
+const SAVE := "user://team_check.json"
 const MATCHES := 500
 const STILL := 1e-5  # metres per frame
 
@@ -28,6 +30,7 @@ func _run() -> void:
 	_check_kits()
 	await _check_matches()
 	_check_cards()
+	await _check_lineups()
 	await _check_stats()
 	await _check_hands()
 	await _check_receive()
@@ -936,9 +939,8 @@ func _check_point(before: Array, after: Array, winner: int) -> void:
 func _check_app() -> void:
 	var shots := OS.get_cmdline_user_args()
 	Engine.time_scale = 1.0
-	var app: Node = load("res://app.tscn").instantiate()
-	root.add_child(app)
-	await process_frame
+	DirAccess.remove_absolute(SAVE)
+	var app: Node = await _open_app()
 	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
 	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "DECK EDIT", "PLAYER PLACEMENT",
 			"PLAYER MANAGEMENT"], "four lobby buttons: %s" % [_buttons(app)])
@@ -979,10 +981,104 @@ func _check_app() -> void:
 			await process_frame
 		await process_frame
 		_expect(app.screen == "lobby" and app.court == null, "a tap returns to the lobby")
-	app.queue_free()
-	await process_frame
+	await _check_placement_screen(app)
+	DirAccess.remove_absolute(SAVE)
 	DirAccess.remove_absolute("user://decisions_check.csv")
 	app_checked = true
+
+
+func _open_app() -> Node:
+	var app: Node = load("res://app.tscn").instantiate()
+	app.save_path = SAVE  # never the player's own save
+	root.add_child(app)
+	await process_frame
+	return app
+
+
+func _restart(app: Node) -> Node:
+	app.queue_free()
+	await process_frame
+	return await _open_app()
+
+
+func _check_placement_screen(app: Node) -> void:
+	var shots := OS.get_cmdline_user_args()
+	app.show_screen("lobby")  # out of the second match
+	await _press(app, "PLAYER PLACEMENT")
+	_expect("RIGHT FRONT\nS" in _buttons(app) and "RIGHT BACK\nMB 1\nSERVES FIRST" in _buttons(app),
+			"the line-up of today by default: %s" % [_buttons(app)])
+	if not shots.is_empty():
+		await _shot(shots[0], "placement")
+	await _press(app, "LEFT FRONT\nMB 2")
+	await _press(app, "SWAP MIDDLE BLOCKERS")
+	await _press(app, "LIBERO: ON")
+	app = await _restart(app)
+	await _press(app, "PLAYER PLACEMENT")
+	_expect("LEFT FRONT\nS" in _buttons(app) and "LIBERO: OFF" in _buttons(app),
+			"the line-up is the same after a restart: %s" % [_buttons(app)])
+	var saved: Array = app.team.lineup()
+	await _press(app, "BACK")
+	await _press(app, "MATCH START")
+	_expect(app.court.game.rotation[0] == saved and not app.court.game.libero[0] and app.court.game.libero[1],
+			"the match starts in the saved positions: %s" % [app.court.game.rotation])
+	app.queue_free()
+	await process_frame
+
+
+# 8 line-ups with diagonal pairs, used at the start of every set; a bad save gives the default
+func _check_lineups() -> void:
+	var all := {}
+	for setter in 4:
+		for swapped in [false, true]:
+			var team := Team.new()
+			team.setter = setter
+			team.swapped = swapped
+			var spots := team.lineup()
+			all[spots] = true
+			_expect(spots[setter] == Rules.SETTER and spots[(setter + 2) % 4] == 3 and spots[(setter + 1) % 4] in [0, 2]
+					and spots[(setter + 3) % 4] in [0, 2] and spots[(setter + 1) % 4] != spots[(setter + 3) % 4],
+					"diagonal pairs: %s" % [spots])
+			team.libero = false
+			var g := Rules.new()
+			team.apply(g)
+			for winner in 2:  # sets 2 and 3
+				g.points = [4, 0] if winner == 0 else [0, 4]
+				g.point_to(winner)
+				_expect(g.rotation[0] == spots and g.rotation[1] == [0, 1, 2, 3],
+						"a new set starts in the saved positions: %s" % [g.rotation])
+				_expect(Rules.LIBERO not in g.on_court(0), "no home libero when switched off")
+	_expect(all.size() == 8, "8 line-ups: %d" % all.size())
+
+	DirAccess.remove_absolute(SAVE)
+	var fresh := Team.load_from(SAVE)
+	_expect(fresh.lineup() == [0, 1, 2, 3] and fresh.libero and fresh.hands == Rules.HANDS
+			and fresh.deck == Team.default_deck(), "no save: the default setup")
+	var team := Team.new()
+	team.setter = 3
+	team.equip(0, "serve", 0, "safe")
+	team.toggle("set", "pipe")
+	team.save(SAVE)
+	var back := Team.load_from(SAVE)
+	_expect(back.setter == 3 and back.hands == team.hands and back.deck == team.deck, "a save loads as it was")
+	var good: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
+	var bad := ["", "{", "[]", "null"]
+	for change: Callable in [func(d): d.setter = 4, func(d): d.setter = 1.5, func(d): d.setter = "1",
+			func(d): d.libero = 1, func(d): d.erase("deck"), func(d): d.hands.pop_back(),
+			func(d): d.hands[0].serve[0] = "nope", func(d): d.hands[0].serve[1] = d.hands[0].serve[2],
+			func(d): d.hands[0].attack.pop_back(), func(d): d.hands[4] = d.hands[0],
+			func(d): d.deck.set = ["quick", "open"], func(d): d.deck.block = Rules.DECK_POOL.block,
+			func(d): d.deck.dig = ["cross", "cross", "deep"], func(d): d.deck.receive = []]:
+		var data := good.duplicate(true)
+		change.call(data)
+		bad.append(JSON.stringify(data))
+	for text: String in bad:
+		var file := FileAccess.open(SAVE, FileAccess.WRITE)
+		file.store_string(text)
+		file.close()
+		var loaded := Team.load_from(SAVE)
+		_expect(loaded.setter == Rules.SETTER and loaded.hands == Rules.HANDS and loaded.deck == Team.default_deck(),
+				"a bad save gives the default: " + text)
+	DirAccess.remove_absolute(SAVE)
 
 
 func _buttons(app: Node) -> Array:

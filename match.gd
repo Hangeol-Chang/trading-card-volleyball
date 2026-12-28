@@ -89,6 +89,11 @@ const HANDS := [
 	{},
 ]
 
+# the set, block and dig cards there are; a team is offered only those in its deck
+const DECK_POOL := {"set": ["quick", "open", "back", "slide", "pipe"],
+		"block": ["kill_left", "kill_middle", "kill_right", "soft_left", "soft_middle", "soft_right"],
+		"dig": ["cross", "straight", "feint", "deep"]}
+
 # a card of the player's team was applied; "by_player" is false for the game's own pick
 signal decided(kind: String, card: String, by_player: bool)
 
@@ -99,8 +104,10 @@ var chooser := Callable()
 var rng := RandomNumberGenerator.new()
 var stats := [STATS.duplicate(true), STATS.duplicate(true)]  # per team, per player
 var hands := [HANDS.duplicate(true), HANDS.duplicate(true)]  # per team, per player: the equipped cards
+var decks := [DECK_POOL.duplicate(true), DECK_POOL.duplicate(true)]
 var libero := [true, true]
-var rotation := [[0, 1, 2, 3], [0, 1, 2, 3]]  # players at positions 1..4
+var lineup := [[0, 1, 2, 3], [0, 1, 2, 3]]    # players at positions 1..4 when a set starts
+var rotation := [[0, 1, 2, 3], [0, 1, 2, 3]]  # and now
 var points := [0, 0]
 var sets := [0, 0]
 var server := 0  # serving team
@@ -163,7 +170,7 @@ func point_to(team: int) -> void:
 		winner = team
 		return
 	points = [0, 0]
-	rotation = [[0, 1, 2, 3], [0, 1, 2, 3]]
+	rotation = lineup.duplicate(true)
 	server = (sets[0] + sets[1]) % 2  # near team serves sets 1 and 3, far team set 2
 
 
@@ -223,11 +230,11 @@ func _simulate(rally: Dictionary) -> void:
 	var incoming := "serve"
 	while true:
 		other = 1 - team
-		var lineup: Array = rally.lineup[team]
+		var lineup_now: Array = rally.lineup[team]
 		from = to
 		var setter := SETTER
 		if receiver == SETTER:
-			setter = _pick(lineup.filter(func(p): return p != SETTER and p != LIBERO))
+			setter = _pick(lineup_now.filter(func(p): return p != SETTER and p != LIBERO))
 		var chance := rough_chance(incoming, stats[team][receiver], rally.events.size())
 		if incoming == "serve":
 			chance *= fit
@@ -240,8 +247,8 @@ func _simulate(rally: Dictionary) -> void:
 
 		var setting := {"team": team, "player": setter, "action": "set", "at": pass_to}
 		# the defence commits to a block before it sees the set
-		var block: Dictionary = await _decide(rally, other, "block", _block_cards(), setting)
-		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup, setter, passed, rng), setting)
+		var block: Dictionary = await _decide(rally, other, "block", _block_cards(decks[other].block), setting)
+		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup_now, setter, passed, rng, decks[team].set), setting)
 		var attacker: int = chosen.attacker
 		var hit := court(team, chosen.x, chosen.depth, 2.9)
 		_touch(rally, team, setter, "set", pass_to, hit, {"set": chosen.id})
@@ -258,7 +265,7 @@ func _simulate(rally: Dictionary) -> void:
 		var card: Dictionary = await _decide(rally, team, "attack",
 				attack_cards(hands[team][attacker].attack, chosen.id), swing)
 		var defence: Dictionary = await _decide(rally, other, "dig",
-				_three(DEFENCES.keys()).map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
+				_three(DEFENCES.keys().filter(func(d): return d in decks[other].dig)).map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
 						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing)
 		var spots: Dictionary = defence.spots
 
@@ -331,20 +338,29 @@ func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: 
 
 # one card per player who may attack: not the one setting, not the libero
 # With "roll", an A pass may also turn a middle's quick into a slide and the left back's attack into a pipe.
-static func set_cards(lineup: Array, setter: int, passed: String, roll: RandomNumberGenerator = null) -> Array:
+# Only sets in the "deck" are offered; if none of them fits, every player gets their usual one.
+static func set_cards(lineup: Array, setter: int, passed: String, roll: RandomNumberGenerator = null,
+		deck: Array = DECK_POOL.set) -> Array:
 	var cards := []
 	for spot in 4:
 		var p: int = lineup[spot]
 		if p == setter or p == LIBERO:
 			continue
 		var kind := "back" if spot in BACK_ROW else ("quick" if ROLES[p] == "MB" and passed == "A" else "open")
-		if roll and passed == "A" and (kind == "quick" or spot == 3) and roll.randf() < 0.5:
-			kind = "slide" if kind == "quick" else "pipe"
+		var kinds := [kind]  # what this player can be set, the preferred one first
+		if passed == "A" and (kind == "quick" or spot == 3):
+			kinds = ["quick", "slide"] if kind == "quick" else ["back", "pipe"]
+			if roll and roll.randf() < 0.5:
+				kinds.reverse()
+		kinds = kinds.filter(func(k): return k in deck)
+		if kinds.is_empty():
+			continue
+		kind = kinds[0]
 		var x: float = {"quick": SPOTS[spot].x * 0.4, "slide": 3.2, "pipe": 0.0}.get(kind, SPOTS[spot].x)
 		cards.append({"id": kind, "attacker": p, "x": x,
 				"depth": {"quick": 0.6, "slide": 0.6, "open": 0.8, "back": 3.6, "pipe": 3.6}[kind],
 				"label": "%s\n%s" % [kind.to_upper(), ROLES[p]]})
-	return cards
+	return cards if not cards.is_empty() else set_cards(lineup, setter, passed)
 
 
 static func lane(x: float) -> String:
@@ -410,12 +426,20 @@ static func block_odds(odds: Dictionary, blocker: Dictionary) -> Dictionary:
 	return moved
 
 
-func _block_cards() -> Array:
-	return LANES.keys().map(func(d):
+# one card per direction the deck can block
+func _block_cards(deck: Array) -> Array:
+	var cards := []
+	for d: String in LANES:
 		var count := rng.randi_range(1, 2)
 		var style: String = _pick(BLOCK_ODDS.keys())
-		return {"id": "%s_%s" % [style, d], "lane": d, "style": style, "count": count,
+		var styles := BLOCK_ODDS.keys().filter(func(s): return "%s_%s" % [s, d] in deck)
+		if styles.is_empty():
+			continue
+		if style not in styles:
+			style = styles[0]
+		cards.append({"id": "%s_%s" % [style, d], "lane": d, "style": style, "count": count,
 				"label": "%s BLOCK\n%s x%d" % [style.to_upper(), d.to_upper(), count]})
+	return cards
 
 
 # three of them at random, in their own order
