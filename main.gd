@@ -45,6 +45,11 @@ const DIM := 0.7       # how much the court darkens while the cards are out; pla
 const DIM_TIME := 0.15
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
+const STANDING := 1.8  # metres, an upright body
+# render priorities: the net, its tape and the posts draw over a ball on their far side only
+const NET_PRIORITY := 2
+const BALL_BEYOND := 1
+const BALL_BEFORE := 3
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
 # this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
 const NEAR_PULL := 0.85
@@ -418,15 +423,20 @@ func _place_shadows() -> void:
 		player_shadows[i].visible = players[i].visible
 
 
-# The ball draws over everything unless a player it is behind overlaps it. Players stand upright, so
-# "behind" is farther down the court (smaller z) at any height. The ball then slides along the line of
-# sight to just behind that player's billboard: same picture, deeper.
+# The ball draws over every player unless it is behind one: farther down the court (smaller z), with
+# the line from the camera to it running through their upright body. It then slides along that line to
+# just behind the player's billboard: same picture, deeper. A billboard leans back and covers more
+# screen than the body does, so overlapping it is not enough.
 func _hide_ball() -> void:
 	var cam := get_viewport().get_camera_3d()
 	var seen := cam.to_local(ball.position)  # the camera looks down its -z
 	var behind := 0.0  # depth of the deepest player covering the ball
 	for p in players:
 		if not p.visible or p.position.z <= ball.position.z:
+			continue
+		var over := lerpf(cam.position.y, ball.position.y,
+				(cam.position.z - p.position.z) / (cam.position.z - ball.position.z))  # the line's height there
+		if over >= p.position.y + STANDING:
 			continue
 		var feet := cam.to_local(p.position)
 		# where the ball's centre falls on that player's billboard, measured from the feet
@@ -435,6 +445,7 @@ func _hide_ball() -> void:
 		if absf(at.x) < BODY.x + r and at.y > -r and at.y < BODY.y + r:
 			behind = maxf(behind, -cam.to_local(p.global_position).z)
 	ball.no_depth_test = behind == 0.0
+	ball.render_priority = BALL_BEYOND if ball.position.z < 0 else BALL_BEFORE
 	var k := (behind + 0.05) / -seen.z if behind > 0 else 1.0
 	ball_lens.position = cam.position * (1 - k)
 	ball_lens.scale = Vector3.ONE * k
@@ -514,7 +525,6 @@ func _build_ball() -> void:
 	ball.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	ball.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	ball.no_depth_test = true  # until a player covers it, see _hide_ball
-	ball.render_priority = 1   # drawn after the players and the net
 	add_child(ball_lens)
 	ball_lens.add_child(ball)
 	var disc := CylinderMesh.new()
@@ -582,6 +592,12 @@ func _build_court() -> void:
 	_box(Vector3(9.5, 0.08, 0.04), Vector3(0, 2.24, 0), Color.WHITE)
 	for x in [-4.75, 4.75]:
 		_box(Vector3(0.12, 2.3, 0.12), Vector3(x, 1.15, 0), Color("333340"))
+	for node in court.slice(-4):  # sorted with the ball by priority; the solid ones still hide what is behind
+		var mat: StandardMaterial3D = node.material_override
+		if mat.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
+		mat.render_priority = NET_PRIORITY
 
 
 func _box(size: Vector3, at: Vector3, color: Color) -> void:

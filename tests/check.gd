@@ -530,7 +530,7 @@ func _lit(main: Node) -> float:
 	return floor_mesh.material_override.albedo_color.v / (floor_mesh.get_meta("color") as Color).v
 
 
-# a player covers the ball only when the ball is farther down the court than that player
+# a player covers the ball only when the line from the camera to the ball runs through their upright body
 func _check_occlusion() -> void:
 	var main: Node = load("res://main.tscn").instantiate()
 	main.seed_value = 1
@@ -543,7 +543,8 @@ func _check_occlusion() -> void:
 		["ball before a HOME player", 0, Vector3(0, 0, 5), Vector3(0, 0.8, 5.3), false],
 		["ball behind an AWAY player", 1, Vector3(0, 0, -5), Vector3(0, 0.8, -5.3), true],
 		["AWAY receive", 1, Vector3(0, 0, -5), Vector3(0, 0.8, -4.7), false],
-		["HOME spike", 0, Vector3(0, 0.9, 1.1), Vector3(0, 2.9, 0.8), true],
+		["HOME spike: above the head", 0, Vector3(0, 0.9, 1.1), Vector3(0, 2.9, 0.8), false],
+		["ball passing above a HOME head", 0, Vector3(0, 0, 5), Vector3(0, 2.3, 4.6), false],
 		["ball across the net", 0, Vector3(0, 0, 5), Vector3(0, 1.0, -1), false],
 		["ball beside a player", 0, Vector3(0, 0, 5), Vector3(3, 0.8, 4.7), false],
 	]:
@@ -562,6 +563,21 @@ func _check_occlusion() -> void:
 				"%s: the ball stays on its spot of the screen" % case[0])
 	for p in main.players:
 		p.visible = false
+	# the net, its tape and the posts draw over a ball on the far side, and under one on the near side
+	for case in [
+		["low behind the net", Vector3(1, 0.8, -0.5), true],
+		["behind the tape", Vector3(1, 1.4, -0.5), true],
+		["behind a post", Vector3(-4.75, 1.2, -0.5), true],
+		["before the net", Vector3(1, 1.4, 0.15), false],
+	]:
+		main.ball.position = case[1]
+		main._hide_ball()
+		for node: MeshInstance3D in main.court.slice(-4):
+			var mat: StandardMaterial3D = node.material_override
+			_expect(mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA  # drawn in the same pass as the ball
+					and (mat.render_priority > main.ball.render_priority) == case[2], "%s: net over ball %s" % [case[0], case[2]])
+		_expect(cam.unproject_position(main.ball.global_position).distance_to(cam.unproject_position(case[1])) < 0.5
+				and main.ball.scale == Vector3.ONE, "%s: the ball keeps its spot and size" % case[0])
 	var near: AnimatedSprite3D = main._player(0, 0)
 	var far: AnimatedSprite3D = main._player(0, 1)
 	near.position = Vector3(2.5, 0, 6)
