@@ -441,6 +441,17 @@ func _check_cards() -> void:
 			"set cards by row")
 	_expect(Rules.set_cards([4, 1, 2, 3], 1, "rough").map(func(c): return c.id) == ["open", "back"],
 			"a rough pass has no quick")
+	var timed := Rules.new()  # with no tap, the card shown as the random pick is the one applied
+	timed.rng.seed = 5
+	var offered := [""]
+	timed.chooser = func(_kind, cards, _pending, _rally, fallback):
+		offered[0] = cards[fallback].id
+		return -1
+	timed.decided.connect(func(_kind, card, _by_player):
+		_expect(offered[0] in ["", card], "the random pick is applied: %s, %s" % [offered[0], card])
+		offered[0] = "")
+	while timed.winner < 0:
+		await timed.play_rally()
 	var main: GDScript = load("res://main.gd")
 	for passed: String in ["A", "rough"]:  # each set card draws its own arrow, inside the court
 		for lineup: Array in [[0, 1, 2, 3], [1, 2, 3, 0], [2, 3, 0, 1], [3, 0, 1, 2]]:
@@ -529,18 +540,28 @@ func _check_taps() -> void:
 	var first := 0
 	var open := 0.0  # seconds the panel has been up
 	var frames := 0
-	var gone := {}  # the card just tapped: where it was, and when
+	var shown := {}  # the panel up: its cards, where they rest, which one should rise
+	var gone := {}  # the same, once it is leaving
+	var timeouts := 0
 	while not " WINS " in main.note_label.text and frames < 2000000:
 		await process_frame
 		frames += 1
 		var panel: Control = main.cards.get_parent()
-		if gone and frames == gone.frame + 8:
-			var card: Button = gone.card
-			_expect(card.get_parent() == main.leaving and card.position.y < gone.y - 50 and card.modulate.a < 1.0,
-					"the tapped card goes up and fades: %s from %s" % [card.position.y, gone.y])
-			_expect(main.leaving.get_children().all(func(c): return c == card or c.position.y > gone.y + 50),
-					"the other cards go down")
-			gone = {}
+		if shown and shown.cards[0].get_parent() == main.leaving:
+			gone = shown
+			shown = {}
+		if gone:
+			gone.t += root.get_process_delta_time()
+			if gone.t >= 0.1:  # a card that slows down is well ahead of a constant speed by now
+				for i in gone.cards.size():
+					var card: Button = gone.cards[i]
+					if i == gone.rising:
+						_expect((gone.y - card.position.y) / main.RISE > gone.t / main.RISE_TIME + 0.15 and card.modulate.a < 1.0,
+								"the applied card rises, slowing, and fades: %s from %s" % [card.position.y, gone.y])
+					else:
+						_expect((card.position.y - gone.y) / main.SLIDE > gone.t / main.SLIDE_TIME + 0.15,
+								"the other cards drop, slowing: %s from %s" % [card.position.y, gone.y])
+				gone = {}
 		if not panel.visible:
 			waited = 0
 			continue
@@ -560,15 +581,20 @@ func _check_taps() -> void:
 			kinds[kind] = true
 			if kind == "attack":  # the block is coming while the player chooses
 				_expect(main.action == "set", "attack cards show while the set is in the air: " + main.action)
+		if waited == 19:
+			shown = {"cards": main.cards.get_children(), "y": main.cards.get_child(0).global_position.y,
+					"rising": main.auto_pick, "t": 0.0}
+			timeouts += int(asked % 2 == 0)
 		if asked % 2 == 1 and waited == 20:  # tap every other decision, leave the rest to the clock
 			var button: Button = main.cards.get_child(count - 1)
-			gone = {"card": button, "y": button.global_position.y, "frame": frames}
+			shown.rising = count - 1
 			button.pressed.emit()
 		if waited == 19:
 			_expect(_lit(main) < 0.5, "the court is dark while the cards are out: %f" % _lit(main))
 		if open > 3.5:
 			_expect(false, "cards resolve within 3 seconds")
 			break
+	_expect(timeouts > 0, "a decision times out")
 	_expect(kinds.size() == 5, "every kind of card shows: %s" % [kinds.keys()])
 	var by_player := applied.filter(func(d): return d[2]).size()
 	_expect(by_player > 0 and by_player < applied.size(), "taps and timeouts both happen: %d of %d" % [by_player, applied.size()])

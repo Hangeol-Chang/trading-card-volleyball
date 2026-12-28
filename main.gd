@@ -92,6 +92,7 @@ var court: Array[MeshInstance3D] = []  # floor, lines and net: what darkens
 var dim := 0.0
 var dimming: Tween
 var choice := -1          # the tapped card
+var auto_pick := -1       # the card the rules apply if none is tapped
 var asked := ""           # the kind of the decision under way
 var asked_at := Vector3.ZERO  # where the ball is played next, for the arrows on the cards
 var asked_lineup := []        # the player's team, for where its defenders start on a dig card
@@ -146,8 +147,9 @@ func _record(kind: String, card: String, by_player: bool) -> void:
 
 
 # the rules wait here for a card: play the rally up to the decision, then show the cards
-func _ask(kind: String, options: Array, pending: Dictionary, rally: Dictionary) -> int:
+func _ask(kind: String, options: Array, pending: Dictionary, rally: Dictionary, fallback: int) -> int:
 	_begin(rally)
+	auto_pick = fallback
 	asked = kind
 	asked_at = pending.at
 	asked_lineup = rally.lineup[0]
@@ -309,9 +311,10 @@ func _slide_in() -> void:
 	sliding.tween_property(layer, "offset:y", 0.0, SLIDE_TIME).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
 
 
-# The tapped card goes up and fades, the others drop back below the screen. They move to "leaving"
-# first: the next decision can open before they are gone.
+# The applied card (tapped, else the random one) goes up and fades, the others drop back below the
+# screen. They move to "leaving" first: the next decision can open before they are gone.
 func _send_off() -> void:
+	var applied := choice if choice >= 0 else auto_pick
 	var shift: Vector2 = cards.get_parent().get_parent().offset
 	var buttons := cards.get_children()
 	var places := buttons.map(func(b): return b.global_position + shift)  # before the row closes up
@@ -322,12 +325,12 @@ func _send_off() -> void:
 		button.position = places[i]
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var tween := button.create_tween().set_parallel()
-		if i == choice:
+		if i == applied:
 			button.add_theme_stylebox_override("normal", button.get_theme_stylebox("pressed"))  # stays lit
-			tween.tween_property(button, "position:y", places[i].y - RISE, RISE_TIME).set_ease(Tween.EASE_OUT)
+			tween.tween_property(button, "position:y", places[i].y - RISE, RISE_TIME).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
 			tween.tween_property(button, "modulate:a", 0.0, RISE_TIME).set_ease(Tween.EASE_IN)
 		else:
-			tween.tween_property(button, "position:y", places[i].y + SLIDE, SLIDE_TIME).set_ease(Tween.EASE_IN)
+			tween.tween_property(button, "position:y", places[i].y + SLIDE, SLIDE_TIME).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
 		tween.chain().tween_callback(button.queue_free)
 
 

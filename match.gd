@@ -39,7 +39,8 @@ const LANES := {"left": -2.5, "middle": 0.0, "right": 2.5}  # block directions, 
 # a card of the player's team was applied; "by_player" is false for the game's own pick
 signal decided(kind: String, card: String, by_player: bool)
 
-# await chooser.call(kind, cards, pending, rally) -> index of the tapped card, or -1 for none.
+# await chooser.call(kind, cards, pending, rally, fallback) -> index of the tapped card, or -1 for none;
+# "fallback" is the card applied then.
 # "pending" is the touch the decision leads up to. Only the near team asks.
 var chooser := Callable()
 var rng := RandomNumberGenerator.new()
@@ -239,7 +240,7 @@ func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: 
 	var fallback := rng.randi_range(0, cards.size() - 1)
 	var tapped := -1
 	if team == 0 and cards.size() > 1 and chooser.is_valid():
-		tapped = await chooser.call(kind, cards, pending, rally)
+		tapped = await chooser.call(kind, cards, pending, rally, fallback)
 	var card: Dictionary = cards[tapped if tapped >= 0 else fallback]
 	if team == 0:
 		decided.emit(kind, card.id, tapped >= 0)
