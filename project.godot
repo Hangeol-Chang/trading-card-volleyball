@@ -3,7 +3,7 @@ config_version=5
 [application]
 
 config/name="Trading Card Volleyball"
-run/main_scene="res://main.tscn"
+run/main_scene="res://app.tscn"
 config/icon="res://icon.png"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 

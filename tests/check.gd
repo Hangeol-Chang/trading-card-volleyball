@@ -10,6 +10,7 @@ var failed := false
 var scene_checked := false
 var occlusion_checked := false
 var cards_checked := false
+var app_checked := false
 
 
 func _initialize() -> void:
@@ -33,7 +34,8 @@ func _run() -> void:
 	await _check_taps()
 	await _check_occlusion()
 	await _check_scene()
-	_expect(scene_checked and occlusion_checked and cards_checked, "scene checks ran to the end")  # a script error only aborts them
+	await _check_app()
+	_expect(scene_checked and occlusion_checked and cards_checked and app_checked, "scene checks ran to the end")  # a script error only aborts them
 	print("FAILED" if failed else "OK")
 	quit(1 if failed else 0)
 
@@ -928,6 +930,72 @@ func _check_point(before: Array, after: Array, winner: int) -> void:
 	if expected[winner] >= 5 and expected[winner] - expected[1 - winner] >= 2:
 		expected[2 + winner] += 1
 	_expect(after == expected, "board goes from %s to %s, shows %s" % [before, expected, after])
+
+
+# the lobby leads to a match and the team screens, and back
+func _check_app() -> void:
+	var shots := OS.get_cmdline_user_args()
+	Engine.time_scale = 1.0
+	var app: Node = load("res://app.tscn").instantiate()
+	root.add_child(app)
+	await process_frame
+	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
+	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "DECK EDIT", "PLAYER PLACEMENT",
+			"PLAYER MANAGEMENT"], "four lobby buttons: %s" % [_buttons(app)])
+	if not shots.is_empty():
+		await _shot(shots[0], "lobby")
+	for entry: Array in [["DECK EDIT", "deck"], ["PLAYER PLACEMENT", "placement"], ["PLAYER MANAGEMENT", "players"]]:
+		await _press(app, entry[0])
+		_expect(app.screen == entry[1], "%s opens its screen: %s" % [entry[0], app.screen])
+		await _press(app, "BACK")
+		_expect(app.screen == "lobby", "back button leaves " + entry[1])
+		await _press(app, entry[0])
+		app.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+		_expect(app.screen == "lobby", "Android back leaves " + entry[1])
+	for n in 2:  # a whole match, the result, a tap, and a new match from 0-0
+		await _press(app, "MATCH START")
+		var court: Node = app.court
+		_expect(court.game.points == [0, 0] and court.game.sets == [0, 0], "a new match starts at 0-0")
+		if n == 1:
+			break
+		court.log_path = "user://decisions_check.csv"
+		Engine.time_scale = 20.0
+		var frames := 0
+		while not court.over and frames < 500000:
+			await process_frame
+			frames += 1
+		Engine.time_scale = 1.0
+		_expect(" WINS " in court.note_label.text and court.score_label.text.contains("SETS"),
+				"the result stays up: " + court.note_label.text)
+		for i in 120:
+			await process_frame
+		_expect(app.screen == "match", "the result waits for a tap")
+		for down in [true, false]:
+			var click := InputEventMouseButton.new()
+			click.button_index = MOUSE_BUTTON_LEFT
+			click.pressed = down
+			click.position = Vector2(200, 600)
+			root.push_input(click)
+			await process_frame
+		await process_frame
+		_expect(app.screen == "lobby" and app.court == null, "a tap returns to the lobby")
+	app.queue_free()
+	await process_frame
+	DirAccess.remove_absolute("user://decisions_check.csv")
+	app_checked = true
+
+
+func _buttons(app: Node) -> Array:
+	return app.page.find_children("*", "Button", true, false).map(func(b): return b.text)
+
+
+func _press(app: Node, text: String, nth := 0) -> void:
+	var found: Array = app.page.find_children("*", "Button", true, false).filter(func(b): return b.text == text)
+	_expect(found.size() > nth and not found[nth].disabled, "a button to press: %s in %s" % [text, _buttons(app)])
+	if found.size() > nth:
+		found[nth].pressed.emit()
+	await process_frame
+	await process_frame
 
 
 func _shot(folder: String, name: String) -> void:

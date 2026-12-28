@@ -70,6 +70,8 @@ const BALL_BEFORE := 3
 # this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
 const NEAR_PULL := 0.85
 
+signal closed  # tapped after the match has ended
+
 var seed_value := randi()
 var game := Rules.new()
 var players: Array[AnimatedSprite3D] = []  # five per team in Rules.ROLES order, near team first
@@ -105,6 +107,7 @@ var takeoff := Vector3.ZERO  # where the server leaves the floor, once the ball 
 var held := Vector3.ZERO
 var contact := Vector3.ZERO  # where the server's hand meets the ball
 var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
+var over := false           # the result is up, a tap closes the match
 
 
 func _ready() -> void:
@@ -128,9 +131,16 @@ func _play() -> void:
 		_show_score(game.points, game.sets)  # before play_rally, which already scores
 		var rally: Dictionary = await game.play_rally()
 		await _show_rally(rally)
-	note_label.text = "%s WINS %d - %d\nYOUR PICKS %d / %d (%d%%)" % [NAMES[game.winner],
+	note_label.text = "%s WINS %d - %d\nYOUR PICKS %d / %d (%d%%)\nTAP TO CONTINUE" % [NAMES[game.winner],
 			game.sets[game.winner], game.sets[1 - game.winner], tapped, decisions,
 			roundi(100.0 * tapped / maxi(decisions, 1))]
+	over = true
+
+
+func _unhandled_input(event: InputEvent) -> void:  # a touch arrives as a mouse click too
+	if over and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		over = false
+		closed.emit()
 
 
 func _record(kind: String, card: String, by_player: bool) -> void:
