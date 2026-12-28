@@ -56,7 +56,7 @@ const KIND_COLOURS := {"serve": Color("2e7d32"), "set": Color("1565c0"), "attack
 const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
 const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
 const WHOLE_COURT := Vector2(-9, 11)  # for a serve, hit from behind the near end line
-const DIG_HALF := Vector2(0, 7.2)     # the near half, with room behind the back-row spots
+const DIG_HALF := Vector2(0, 8.8)     # the near half, with room behind the back-row spots
 const DIG_STRETCH := 1.6              # dig arrows are longer than the move, to read on a phone
 const INK := Color("26232b")
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
@@ -285,7 +285,7 @@ func _decide(options: Array) -> int:
 			"attack":
 				_add_diagram(button, BOTH_HALVES, _draw_attack.bind(button, options[i].id, attack_path(asked_at, options[i].id)))
 			"block":
-				_add_diagram(button, NEAR_HALF, _draw_block.bind(button, block_marks(options[i])))
+				_add_diagram(button, NEAR_HALF, _draw_block.bind(button, options[i].style, block_marks(options[i])))
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
@@ -360,6 +360,9 @@ static func attack_path(from: Vector3, card: String) -> PackedVector2Array:
 		"feint": [Vector2(from.x * 0.5, -1.8)],
 		"long": [Vector2(0, -8)],
 		"blockout": [Vector2(from.x, 0), Vector2(side * 4.3, -2.5)],
+		"cut": [Vector2(-side * 3.8, -2)],
+		"roll": [Vector2(-side * 1.2, -3.6)],
+		"seam": [Vector2(side * 1.6, -7.5)],
 	}[card]
 	var path := PackedVector2Array([_on_diagram(from.x, from.z, BOTH_HALVES)])
 	for point: Vector2 in by:
@@ -368,18 +371,22 @@ static func attack_path(from: Vector3, card: String) -> PackedVector2Array:
 
 
 # The ball's path on a serve card, server first: the usual course of that serve, not the landing the
-# rules will roll. A float wobbles on its way.
+# rules will roll. Floats wobble; a sky serve and a side spin swing wide of the straight line.
 static func serve_path(from: Vector3, card: String) -> PackedVector2Array:
-	var to: Vector2 = {"safe": Vector2(0, -4), "float": Vector2(-2.8, -5), "power": Vector2(-3.2, -8)}[card]
+	var to: Vector2 = {"safe": Vector2(0, -4), "float": Vector2(-2.8, -5), "power": Vector2(-3.2, -8),
+			"sky": Vector2(0, -8), "jump_float": Vector2(-1, -6.5), "side_spin": Vector2(-3.5, -3),
+			"short": Vector2(-1.5, -1.2)}[card]
 	var start := _on_diagram(from.x, from.z, WHOLE_COURT)
 	var end := _on_diagram(to.x, to.y, WHOLE_COURT)
-	if card != "float":
+	var waves: float = {"float": 3.0, "jump_float": 2.0, "sky": 0.5, "side_spin": 0.5}.get(card, 0.0)
+	if waves == 0:
 		return PackedVector2Array([start, end])
 	var path := PackedVector2Array()
 	var across := start.direction_to(end).orthogonal()
+	var swing: float = {"float": 12.0, "jump_float": 18.0, "sky": 70.0, "side_spin": -35.0}[card]
 	for i in 49:
 		var t := i / 48.0
-		path.append(start.lerp(end, t) + across * sin(t * TAU * 3) * 12)
+		path.append(start.lerp(end, t) + across * sin(t * TAU * waves) * swing)
 	return path
 
 
@@ -397,7 +404,7 @@ static func dig_moves(lineup: Array, card: Dictionary) -> Array:
 
 # A block card's marks: the move's arrow [start, end], then one spot per blocker at the net.
 static func block_marks(card: Dictionary) -> PackedVector2Array:
-	var x: float = Rules.LANES[card.id]
+	var x: float = Rules.LANES[card.lane]
 	var marks := PackedVector2Array([_on_diagram(0, 4.5, NEAR_HALF), _on_diagram(x, 1.6, NEAR_HALF)])
 	for i in card.count:
 		marks.append(_on_diagram(Rules.block_spot(0, x, i).x, 0.65, NEAR_HALF))
@@ -439,7 +446,7 @@ func _draw_set(button: Button, arrow: PackedVector2Array) -> void:
 func _draw_attack(button: Button, card: String, path: PackedVector2Array) -> void:
 	button.draw_circle(path[0], 13, INK)  # the hitter
 	var to := path[-1]
-	if card in ["feint", "long"]:
+	if card in ["feint", "long", "roll"]:
 		button.draw_dashed_line(path[0], to, Color.WHITE, 8, 12)
 		button.draw_arc(to, 14, 0, TAU, 24, Color.WHITE, 6)
 		return
@@ -450,19 +457,25 @@ func _draw_attack(button: Button, card: String, path: PackedVector2Array) -> voi
 	_draw_head(button, path[-2], to)
 
 
-# a safe serve is soft (dashed, to a ring), a float a wavy line, a power serve a hard arrow
+# soft serves are white and end in a ring (safe dashed, float wavy, sky a high bow), hard ones are dark
+# with a head (power straight, jump float wavy, side spin bent, short dashed)
 func _draw_serve(button: Button, card: String, path: PackedVector2Array) -> void:
 	button.draw_circle(path[0], 13, INK)  # the server
 	match card:
 		"safe":
 			button.draw_dashed_line(path[0], path[-1], Color.WHITE, 8, 12)
-			button.draw_arc(path[-1], 14, 0, TAU, 24, Color.WHITE, 6)
-		"float":
+		"float", "sky":
 			button.draw_polyline(path, Color.WHITE, 8)
-			button.draw_arc(path[-1], 14, 0, TAU, 24, Color.WHITE, 6)
 		"power":
 			_draw_arrow(button, path[0], path[-1])
-			_draw_head(button, path[0], path[-1])
+		"short":
+			button.draw_dashed_line(path[0], path[-1], INK, 8, 12)
+		_:
+			button.draw_polyline(path, INK, 8)
+	if card in ["safe", "float", "sky"]:
+		button.draw_arc(path[-1], 14, 0, TAU, 24, Color.WHITE, 6)
+	else:
+		_draw_head(button, path[-2], path[-1])
 
 
 # each defender where they stand now, with an arrow to where they go
@@ -474,12 +487,13 @@ func _draw_dig(button: Button, moves: Array) -> void:
 		_draw_head(button, move[0], move[1])
 
 
-func _draw_block(button: Button, marks: PackedVector2Array) -> void:
+# blockers are full discs for a kill block, rings for soft hands
+func _draw_block(button: Button, style: String, marks: PackedVector2Array) -> void:
 	_draw_arrow(button, marks[0], marks[1])
 	_draw_head(button, marks[0], marks[1])
 	for i in range(2, marks.size()):
-		button.draw_circle(marks[i], 17, Color.WHITE)  # blocker
-		button.draw_arc(marks[i], 17, 0, TAU, 24, INK, 4)
+		button.draw_circle(marks[i], 17, INK if style == "kill" else Color.WHITE)  # blocker
+		button.draw_arc(marks[i], 17, 0, TAU, 24, Color.WHITE if style == "kill" else INK, 4)
 
 
 # the shaft stops where the head starts

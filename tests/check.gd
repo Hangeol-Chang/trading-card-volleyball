@@ -418,9 +418,11 @@ func _check_scene() -> void:
 
 # cards fit the situation, and a right guess pays
 func _check_cards() -> void:
+	var seen := {}  # kind -> the cards applied for the near team
 	for n in 100:
 		var g := Rules.new()
 		g.rng.seed = n
+		g.decided.connect(func(kind, card, _by_player): seen.get_or_add(kind, {})[card] = true)
 		while g.winner < 0:
 			var rally: Dictionary = await g.play_rally()
 			var passed := ""
@@ -436,7 +438,10 @@ func _check_cards() -> void:
 			for i in rally.events.size():
 				var e: Dictionary = rally.events[i]
 				if e.action == "attack":
-					_expect(rally.events[i - 1].set != "quick" or e.card != "cross", "no cross after a quick")
+					_expect(rally.events[i - 1].set != "quick" or e.card not in ["cross", "cut"], "no cross or cut after a quick")
+	var counts := {"serve": 7, "attack": 8, "block": 6, "dig": 4, "set": 5}
+	for kind: String in counts:
+		_expect(seen[kind].size() == counts[kind], "every %s card turns up: %s" % [kind, seen[kind].keys()])
 	_expect(Rules.set_cards([0, 1, 2, 3], 1, "A").map(func(c): return c.id) == ["back", "quick", "back"],
 			"set cards by row")
 	_expect(Rules.set_cards([4, 1, 2, 3], 1, "rough").map(func(c): return c.id) == ["open", "back"],
@@ -495,11 +500,11 @@ func _check_cards() -> void:
 	var lanes := []
 	for lane: String in Rules.LANES:
 		for count in [1, 2]:
-			var marks: PackedVector2Array = main.block_marks({"id": lane, "count": count})
+			var marks: PackedVector2Array = main.block_marks({"lane": lane, "count": count})
 			_expect(marks.size() == 2 + count and Array(marks).all(func(p): return main.DIAGRAM.has_point(p)),
 					"%s x%d: an arrow and one mark per blocker on the court: %s" % [lane, count, marks])
 			_expect(count == 1 or marks[2].distance_to(marks[3]) > 34, "two blockers stand apart: %s" % marks)
-		var to: Vector2 = main.block_marks({"id": lane, "count": 1})[1]
+		var to: Vector2 = main.block_marks({"lane": lane, "count": 1})[1]
 		_expect(lanes.all(func(l): return l.distance_to(to) > 50), "block directions differ: %s %s" % [lanes, to])
 		lanes.append(to)
 	for card: String in Rules.ATTACK_ODDS:
@@ -509,7 +514,9 @@ func _check_cards() -> void:
 		_expect(wrong == 0.0 and one > wrong and two > one, "%s: a right and a double block touch more" % card)
 		_expect(_share(Rules.attack_odds(card, true, 1, true), "dug") > _share(Rules.attack_odds(card, true, 1, false), "dug"),
 				"%s: the right defence digs more" % card)
-	for soft: String in ["feint", "long"]:
+	_expect(Rules.BLOCK_ODDS.kill.kill > Rules.BLOCK_ODDS.soft.kill
+			and Rules.BLOCK_ODDS.soft.touch > Rules.BLOCK_ODDS.kill.touch, "a kill block stuffs, soft hands keep it up")
+	for soft: String in ["feint", "long", "roll"]:
 		_expect(Rules.ATTACK_ODDS[soft].blocked < Rules.ATTACK_ODDS.cross.blocked, "%s is stuffed less" % soft)
 	for what: String in ["ace", "net", "out"]:
 		_expect(Rules.SERVE_ODDS.power[what] > Rules.SERVE_ODDS.float[what]

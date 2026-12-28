@@ -19,7 +19,13 @@ const SERVE_ODDS := {
 	"safe": {"net": 0.03, "out": 0.03, "ace": 0.03, "received": 0.91},
 	"float": {"net": 0.07, "out": 0.07, "ace": 0.08, "received": 0.78},
 	"power": {"net": 0.14, "out": 0.14, "ace": 0.18, "received": 0.54},
+	"sky": {"net": 0.02, "out": 0.09, "ace": 0.05, "received": 0.84},
+	"jump_float": {"net": 0.09, "out": 0.09, "ace": 0.12, "received": 0.70},
+	"side_spin": {"net": 0.11, "out": 0.12, "ace": 0.13, "received": 0.64},
+	"short": {"net": 0.12, "out": 0.02, "ace": 0.09, "received": 0.77},
 }
+const SERVE_LABELS := {"safe": "SAFE", "float": "FLOAT", "power": "POWER", "sky": "SKY",
+		"jump_float": "JUMP FLOAT", "side_spin": "SIDE SPIN", "short": "SHORT"}
 # "blocked" counts only against a block that guessed the attack's side, see attack_odds
 const ATTACK_ODDS := {
 	"cross": {"net": 0.05, "out": 0.10, "blocked": 0.25, "dug": 0.33, "kill": 0.30},
@@ -27,13 +33,26 @@ const ATTACK_ODDS := {
 	"feint": {"net": 0.02, "out": 0.02, "blocked": 0.07, "dug": 0.50, "kill": 0.30},
 	"long": {"net": 0.02, "out": 0.08, "blocked": 0.06, "dug": 0.55, "kill": 0.25},
 	"blockout": {"net": 0.06, "out": 0.22, "blocked": 0.45, "dug": 0.20, "kill": 0.14},
+	"cut": {"net": 0.12, "out": 0.14, "blocked": 0.15, "dug": 0.24, "kill": 0.35},
+	"roll": {"net": 0.02, "out": 0.04, "blocked": 0.10, "dug": 0.54, "kill": 0.30},
+	"seam": {"net": 0.05, "out": 0.12, "blocked": 0.35, "dug": 0.18, "kill": 0.30},
 }
-const BLOCK_ODDS := {"kill": 0.35, "out": 0.25, "touch": 0.40}
-const BLOCKOUT_ODDS := {"kill": 0.15, "out": 0.55, "touch": 0.30}  # a block against a block-out attack
+# by the block's style: hands over the net stuff or miss, soft hands touch more and keep it in play
+const BLOCK_ODDS := {
+	"kill": {"kill": 0.55, "out": 0.30, "touch": 0.15},
+	"soft": {"kill": 0.05, "out": 0.10, "touch": 0.85},
+}
+const BLOCKOUT_ODDS := {  # a block against a block-out attack
+	"kill": {"kill": 0.25, "out": 0.65, "touch": 0.10},
+	"soft": {"kill": 0.05, "out": 0.30, "touch": 0.65},
+}
 const ROUGH := {"serve": 0.3, "attack": 0.5, "block": 0.35}  # chance of a rough pass, by the ball received
 const ATTACK_LABELS := {"cross": "CROSS", "straight": "STRAIGHT", "feint": "FEINT",
-		"long": "LONG\nPUSH", "blockout": "BLOCK\nOUT"}
-const DEFENCES := ["cross", "straight", "feint"]
+		"long": "LONG\nPUSH", "blockout": "BLOCK\nOUT", "cut": "CUT\nSHOT", "roll": "ROLL\nSHOT",
+		"seam": "SEAM\nDRIVE"}
+# the attacks each defence expects
+const DEFENCES := {"cross": ["cross", "cut"], "straight": ["straight"], "feint": ["feint", "roll"],
+		"deep": ["long", "seam"]}
 const LANES := {"left": -2.5, "middle": 0.0, "right": 2.5}  # block directions, court x as on screen
 
 # a card of the player's team was applied; "by_player" is false for the game's own pick
@@ -120,10 +139,9 @@ func _simulate(rally: Dictionary) -> void:
 	var other := 1 - team
 	var from := court(team, 2.5, 9.8, 2.8)
 	var server_id: int = rally.lineup[team][0]
-	var serve_card: Dictionary = await _decide(rally, team, "serve", [
-		{"id": "safe", "label": "SAFE\nSERVE"}, {"id": "float", "label": "FLOAT\nSERVE"},
-		{"id": "power", "label": "POWER\nSERVE"},
-	], {"team": team, "player": server_id, "action": "serve", "at": from})
+	var serves := _three(SERVE_ODDS.keys()).map(func(id): return {"id": id, "label": SERVE_LABELS[id] + "\nSERVE"})
+	var serve_card: Dictionary = await _decide(rally, team, "serve", serves,
+			{"team": team, "player": server_id, "action": "serve", "at": from})
 	var serve: String = _roll(SERVE_ODDS[serve_card.id])
 	var to: Vector3
 	match serve:
@@ -132,9 +150,10 @@ func _simulate(rally: Dictionary) -> void:
 		"out":
 			to = _out(other)
 		"ace":
-			to = _floor(other, 3.0, 8.5)
+			to = _floor(other, 0.8, 2.5) if serve_card.id == "short" else _floor(other, 3.0, 8.5)
 		"received":
-			to = court(other, rng.randf_range(-3.5, 3.5), rng.randf_range(3.0, 7.5), 0.8)
+			var depth := rng.randf_range(1.0, 2.5) if serve_card.id == "short" else rng.randf_range(3.0, 7.5)
+			to = court(other, rng.randf_range(-3.5, 3.5), depth, 0.8)
 	_touch(rally, team, server_id, "serve", from, to, {"card": serve_card.id})
 	if serve != "received":
 		_end(rally, team if serve == "ace" else other,
@@ -164,13 +183,13 @@ func _simulate(rally: Dictionary) -> void:
 		var setting := {"team": team, "player": setter, "action": "set", "at": pass_to}
 		# the defence commits to a block before it sees the set
 		var block: Dictionary = await _decide(rally, other, "block", _block_cards(), setting)
-		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup, setter, passed), setting)
+		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup, setter, passed, rng), setting)
 		var attacker: int = chosen.attacker
 		var hit := court(team, chosen.x, chosen.depth, 2.9)
 		_touch(rally, team, setter, "set", pass_to, hit, {"set": chosen.id})
 
-		var guessed: bool = block.id == lane(hit.x)
-		var block_x: float = hit.x if guessed else LANES[block.id]
+		var guessed: bool = block.lane == lane(hit.x)
+		var block_x: float = hit.x if guessed else LANES[block.lane]
 		# front-row blockers, nearest to the block's spot first
 		var front := [rally.lineup[other][1], rally.lineup[other][2]]
 		if absf(court(other, SPOTS[2].x, 0, 0).x - block_x) < absf(court(other, SPOTS[1].x, 0, 0).x - block_x):
@@ -180,11 +199,11 @@ func _simulate(rally: Dictionary) -> void:
 				"blockers": blockers, "block_x": block_x}
 		var card: Dictionary = await _decide(rally, team, "attack", _attack_cards(chosen.id), swing)
 		var defence: Dictionary = await _decide(rally, other, "dig",
-				DEFENCES.map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
+				_three(DEFENCES.keys()).map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
 						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing)
 		var spots: Dictionary = defence.spots
 
-		var attack: String = _roll(attack_odds(card.id, guessed, blockers.size(), defence.id == card.id))
+		var attack: String = _roll(attack_odds(card.id, guessed, blockers.size(), card.id in DEFENCES[defence.id], block.style))
 		var right := hit.x * side(other)  # the attack's x as the defenders see it
 		var aim := _aim(card.id, right)
 		match attack:
@@ -216,7 +235,7 @@ func _simulate(rally: Dictionary) -> void:
 				receiver = _receiver(other, rally.lineup[other], to, REACH.attack, blockers, block_x, true, spots)
 			"blocked":
 				from = to
-				var result: String = _roll(BLOCKOUT_ODDS if card.id == "blockout" else BLOCK_ODDS)
+				var result: String = _roll((BLOCKOUT_ODDS if card.id == "blockout" else BLOCK_ODDS)[block.style])
 				match result:
 					"kill":
 						to = court(team, hit.x * side(team), rng.randf_range(0.8, 2.5), 0.1)
@@ -248,15 +267,19 @@ func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: 
 
 
 # one card per player who may attack: not the one setting, not the libero
-static func set_cards(lineup: Array, setter: int, passed: String) -> Array:
+# With "roll", an A pass may also turn a middle's quick into a slide and the left back's attack into a pipe.
+static func set_cards(lineup: Array, setter: int, passed: String, roll: RandomNumberGenerator = null) -> Array:
 	var cards := []
 	for spot in 4:
 		var p: int = lineup[spot]
 		if p == setter or p == LIBERO:
 			continue
 		var kind := "back" if spot in BACK_ROW else ("quick" if ROLES[p] == "MB" and passed == "A" else "open")
-		cards.append({"id": kind, "attacker": p, "x": SPOTS[spot].x * (0.4 if kind == "quick" else 1.0),
-				"depth": {"quick": 0.6, "open": 0.8, "back": 3.6}[kind],
+		if roll and passed == "A" and (kind == "quick" or spot == 3) and roll.randf() < 0.5:
+			kind = "slide" if kind == "quick" else "pipe"
+		var x: float = {"quick": SPOTS[spot].x * 0.4, "slide": 3.2, "pipe": 0.0}.get(kind, SPOTS[spot].x)
+		cards.append({"id": kind, "attacker": p, "x": x,
+				"depth": {"quick": 0.6, "slide": 0.6, "open": 0.8, "back": 3.6, "pipe": 3.6}[kind],
 				"label": "%s\n%s" % [kind.to_upper(), ROLES[p]]})
 	return cards
 
@@ -265,8 +288,10 @@ static func lane(x: float) -> String:
 	return "left" if x < -1.5 else ("right" if x > 1.5 else "middle")
 
 
-static func attack_odds(card: String, guessed: bool, blockers: int, read: bool) -> Dictionary:
+static func attack_odds(card: String, guessed: bool, blockers: int, read: bool, style := "kill") -> Dictionary:
 	var odds: Dictionary = ATTACK_ODDS[card].duplicate()
+	if style == "soft":
+		odds.blocked *= 1.5
 	if not guessed:
 		odds.blocked = 0.0
 	elif blockers == 2:
@@ -280,14 +305,22 @@ static func attack_odds(card: String, guessed: bool, blockers: int, read: bool) 
 func _block_cards() -> Array:
 	return LANES.keys().map(func(d):
 		var count := rng.randi_range(1, 2)
-		return {"id": d, "count": count, "label": "BLOCK\n%s x%d" % [d.to_upper(), count]})
+		var style: String = _pick(BLOCK_ODDS.keys())
+		return {"id": "%s_%s" % [style, d], "lane": d, "style": style, "count": count,
+				"label": "%s BLOCK\n%s x%d" % [style.to_upper(), d.to_upper(), count]})
 
 
-# three of the attacks that fit the set: a quick is too fast to turn cross
-func _attack_cards(set_kind: String) -> Array:
-	var ids: Array = ATTACK_ODDS.keys().filter(func(id): return set_kind != "quick" or id != "cross")
+# three of them at random, in their own order
+func _three(from: Array) -> Array:
+	var ids := from.duplicate()
 	while ids.size() > 3:
 		ids.remove_at(rng.randi_range(0, ids.size() - 1))
+	return ids
+
+
+# three of the attacks that fit the set: a quick is too fast to turn cross or cut
+func _attack_cards(set_kind: String) -> Array:
+	var ids := _three(ATTACK_ODDS.keys().filter(func(id): return set_kind != "quick" or id not in ["cross", "cut"]))
 	return ids.map(func(id): return {"id": id, "label": ATTACK_LABELS[id]})
 
 
@@ -303,6 +336,12 @@ func _aim(card: String, right: float) -> Vector2:
 			return Vector2(rng.randf_range(-2.0, 2.0), rng.randf_range(1.0, 2.2))
 		"long":
 			return Vector2(rng.randf_range(-3.0, 3.0), rng.randf_range(7.0, 8.5))
+		"cut":
+			return Vector2(-near * rng.randf_range(3.0, 4.2), rng.randf_range(1.5, 3.0))
+		"roll":
+			return Vector2(rng.randf_range(-2.5, 2.5), rng.randf_range(3.0, 4.5))
+		"seam":
+			return Vector2(near * rng.randf_range(0.0, 1.5), rng.randf_range(6.0, 8.0))
 	return Vector2(near * rng.randf_range(2.5, 3.8), rng.randf_range(3.0, 6.0))
 
 
@@ -321,6 +360,8 @@ func _defence(team: int, lineup: Array, blockers: Array, hit_x: float, expect: S
 				at.x -= line * 1.2
 			"feint":
 				at.y = maxf(at.y - 2.0, 1.5)
+			"deep":
+				at.y += 1.5
 		spots[lineup[i]] = court(team, at.x, at.y, 0)
 	return spots
 
