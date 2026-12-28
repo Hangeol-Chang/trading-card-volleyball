@@ -451,6 +451,26 @@ func _check_cards() -> void:
 						"the arrow is on the court: %s" % arrow)
 				_expect(targets.all(func(t): return t.distance_to(arrow[1]) > 50), "arrows differ: %s %s" % [targets, arrow[1]])
 				targets.append(arrow[1])
+	for hit: Vector3 in [Vector3(-2.5, 2.9, 0.8), Vector3(1.0, 2.9, 0.6), Vector3(0, 2.9, 3.6), Vector3(2.5, 2.9, 3.6)]:
+		var ends := []  # each attack card draws its own path, from the hitter over the net
+		var net: float = main._on_diagram(0, 0, main.BOTH_HALVES).y
+		for card: String in Rules.ATTACK_ODDS:
+			var path: PackedVector2Array = main.attack_path(hit, card)
+			_expect(Array(path).all(func(p): return main.DIAGRAM.has_point(p)), "%s: the path is on the court: %s" % [card, path])
+			_expect(path[0] == main._on_diagram(hit.x, hit.z, main.BOTH_HALVES) and path[0].y > net and path[-1].y < net,
+					"%s: from the hitter over the net: %s" % [card, path])
+			_expect(ends.all(func(e): return e.distance_to(path[-1]) > 20), "%s: its own end: %s %s" % [card, ends, path[-1]])
+			ends.append(path[-1])
+	var lanes := []
+	for lane: String in Rules.LANES:
+		for count in [1, 2]:
+			var marks: PackedVector2Array = main.block_marks({"id": lane, "count": count})
+			_expect(marks.size() == 2 + count and Array(marks).all(func(p): return main.DIAGRAM.has_point(p)),
+					"%s x%d: an arrow and one mark per blocker on the court: %s" % [lane, count, marks])
+			_expect(count == 1 or marks[2].distance_to(marks[3]) > 34, "two blockers stand apart: %s" % marks)
+		var to: Vector2 = main.block_marks({"id": lane, "count": 1})[1]
+		_expect(lanes.all(func(l): return l.distance_to(to) > 50), "block directions differ: %s %s" % [lanes, to])
+		lanes.append(to)
 	for card: String in Rules.ATTACK_ODDS:
 		var wrong := _share(Rules.attack_odds(card, false, 2, false), "blocked")
 		var one := _share(Rules.attack_odds(card, true, 1, false), "blocked")

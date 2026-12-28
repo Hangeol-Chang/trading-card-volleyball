@@ -43,8 +43,10 @@ const SPIN_FPS := 16.0
 const DECIDE := 3.0    # real seconds to tap a card
 const DIM := 0.7       # how much the court darkens while the cards are out; players and ball stay lit
 const DIM_TIME := 0.15
-const DIAGRAM := Rect2(12, 130, 306, 204)  # on a card: the near half from above, net at the top
-const DIAGRAM_DEPTH := 6.0  # metres from the net it shows, across the court's 9
+const DIAGRAM := Rect2(12, 130, 306, 204)  # on a card: the court from above, the far side at the top
+const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
+const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
+const INK := Color("26232b")
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
 const STANDING := 1.8  # metres, an upright body
@@ -75,7 +77,8 @@ var court: Array[MeshInstance3D] = []  # floor, lines and net: what darkens
 var dim := 0.0
 var dimming: Tween
 var choice := -1          # the tapped card
-var set_from := Vector3.ZERO  # where the setter plays the ball, for the set cards' arrows
+var asked := ""           # the kind of the decision under way
+var asked_at := Vector3.ZERO  # where the ball is played next, for the arrows on the cards
 var log_path := "user://decisions.csv"
 var decisions := 0        # cards applied for the player's team, and how many the player tapped
 var tapped := 0
@@ -127,9 +130,10 @@ func _record(kind: String, card: String, by_player: bool) -> void:
 
 
 # the rules wait here for a card: play the rally up to the decision, then show the cards
-func _ask(_kind: String, options: Array, pending: Dictionary, rally: Dictionary) -> int:
+func _ask(kind: String, options: Array, pending: Dictionary, rally: Dictionary) -> int:
 	_begin(rally)
-	set_from = pending.at
+	asked = kind
+	asked_at = pending.at
 	if rally.events.is_empty():  # the serve: the ball is in the server's hand
 		await _prepare_serve(rally, pending)
 		return await _decide(options)
@@ -252,8 +256,13 @@ func _decide(options: Array) -> int:
 		button.custom_minimum_size = Vector2(330, 170)  # low enough to leave the server in sight
 		button.add_theme_font_size_override("font_size", 44)
 		_style_card(button)
-		if options[i].has("depth"):
-			_add_diagram(button, set_arrow(set_from, options[i]))
+		match asked:
+			"set":
+				_add_diagram(button, NEAR_HALF, _draw_set.bind(button, set_arrow(asked_at, options[i])))
+			"attack":
+				_add_diagram(button, BOTH_HALVES, _draw_attack.bind(button, options[i].id, attack_path(asked_at, options[i].id)))
+			"block":
+				_add_diagram(button, NEAR_HALF, _draw_block.bind(button, block_marks(options[i])))
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
@@ -273,34 +282,101 @@ func _decide(options: Array) -> int:
 
 # The set's arrow on a card, [setter, attacker] in the card's pixels.
 static func set_arrow(from: Vector3, card: Dictionary) -> PackedVector2Array:
-	return PackedVector2Array([_on_diagram(from.x, from.z), _on_diagram(card.x, card.depth)])
+	return PackedVector2Array([_on_diagram(from.x, from.z, NEAR_HALF), _on_diagram(card.x, card.depth, NEAR_HALF)])
 
 
-static func _on_diagram(x: float, from_net: float) -> Vector2:
-	return DIAGRAM.position + Vector2((x + 4.5) / 9.0, from_net / DIAGRAM_DEPTH) * DIAGRAM.size
+# The ball's path on an attack card, hit point first: the usual course of that attack, not the landing
+# the rules will roll. A block-out goes off the block and past the near sideline.
+static func attack_path(from: Vector3, card: String) -> PackedVector2Array:
+	var side := signf(from.x) if from.x != 0 else 1.0
+	var by: Array = {
+		"straight": [Vector2(from.x, -6)],
+		"cross": [Vector2(-side * 2.9, -5)],
+		"feint": [Vector2(from.x * 0.5, -1.8)],
+		"long": [Vector2(0, -8)],
+		"blockout": [Vector2(from.x, 0), Vector2(side * 4.3, -2.5)],
+	}[card]
+	var path := PackedVector2Array([_on_diagram(from.x, from.z, BOTH_HALVES)])
+	for point: Vector2 in by:
+		path.append(_on_diagram(point.x, point.y, BOTH_HALVES))
+	return path
 
 
-# makes a card taller, its label on top and the court with the arrow below
-func _add_diagram(button: Button, arrow: PackedVector2Array) -> void:
+# A block card's marks: the move's arrow [start, end], then one spot per blocker at the net.
+static func block_marks(card: Dictionary) -> PackedVector2Array:
+	var x: float = Rules.LANES[card.id]
+	var marks := PackedVector2Array([_on_diagram(0, 4.5, NEAR_HALF), _on_diagram(x, 1.6, NEAR_HALF)])
+	for i in card.count:
+		marks.append(_on_diagram(Rules.block_spot(0, x, i).x, 0.65, NEAR_HALF))
+	return marks
+
+
+static func _on_diagram(x: float, from_net: float, span: Vector2) -> Vector2:
+	return DIAGRAM.position + Vector2((x + 4.5) / 9.0, (from_net - span.x) / (span.y - span.x)) * DIAGRAM.size
+
+
+# makes a card taller, its label on top and the court with the play below
+func _add_diagram(button: Button, span: Vector2, play: Callable) -> void:
 	button.custom_minimum_size.y = DIAGRAM.end.y + 12
 	for state in ["normal", "hover", "pressed"]:  # the label centres in what is left above
 		button.get_theme_stylebox(state).content_margin_bottom = DIAGRAM.size.y + 12
 	button.draw.connect(func():
 		button.draw_rect(DIAGRAM, Color("d98e4a"))
-		var line := _on_diagram(0, 3.0).y  # attack line
-		button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
+		for from_net: float in [-3.0, 3.0]:  # attack lines
+			if from_net > span.x:
+				var line := _on_diagram(0, from_net, span).y
+				button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
 		button.draw_rect(DIAGRAM, Color.WHITE, false, 4)
-		button.draw_line(DIAGRAM.position, Vector2(DIAGRAM.end.x, DIAGRAM.position.y), Color("26232b"), 10)  # net
-		var from := arrow[0]
-		var to := arrow[1]
-		var along := from.direction_to(to)
-		var head := minf(28, from.distance_to(to))  # a quick's set is short
-		button.draw_line(from, to - along * head, Color("26232b"), 10)
-		button.draw_circle(from, 13, Color("26232b"))  # setter
-		button.draw_circle(to, 19, Color.WHITE)  # attacker
-		if head > 8:  # a flatter triangle cannot be drawn
-			button.draw_colored_polygon(PackedVector2Array([to, to - along * head + along.orthogonal() * 16,
-					to - along * head - along.orthogonal() * 16]), Color("26232b")))
+		var net := _on_diagram(0, 0, span).y
+		button.draw_line(Vector2(DIAGRAM.position.x, net), Vector2(DIAGRAM.end.x, net), INK, 10)
+		play.call())
+
+
+func _draw_set(button: Button, arrow: PackedVector2Array) -> void:
+	_draw_arrow(button, arrow[0], arrow[1])
+	button.draw_circle(arrow[0], 13, INK)  # setter
+	button.draw_circle(arrow[1], 19, Color.WHITE)  # attacker
+	_draw_head(button, arrow[0], arrow[1])
+
+
+# a hard hit is a solid dark arrow; a soft one (feint, long push) a dashed white line to a ring
+func _draw_attack(button: Button, card: String, path: PackedVector2Array) -> void:
+	button.draw_circle(path[0], 13, INK)  # the hitter
+	var to := path[-1]
+	if card in ["feint", "long"]:
+		button.draw_dashed_line(path[0], to, Color.WHITE, 8, 12)
+		button.draw_arc(to, 14, 0, TAU, 24, Color.WHITE, 6)
+		return
+	for i in path.size() - 2:
+		button.draw_line(path[i], path[i + 1], INK, 10)
+		button.draw_circle(path[i + 1], 9, INK)  # off the block
+	_draw_arrow(button, path[-2], to)
+	_draw_head(button, path[-2], to)
+
+
+func _draw_block(button: Button, marks: PackedVector2Array) -> void:
+	_draw_arrow(button, marks[0], marks[1])
+	_draw_head(button, marks[0], marks[1])
+	for i in range(2, marks.size()):
+		button.draw_circle(marks[i], 17, Color.WHITE)  # blocker
+		button.draw_arc(marks[i], 17, 0, TAU, 24, INK, 4)
+
+
+# the shaft stops where the head starts
+func _draw_arrow(button: Button, from: Vector2, to: Vector2) -> void:
+	button.draw_line(from, to - from.direction_to(to) * _head(from, to), INK, 10)
+
+
+func _draw_head(button: Button, from: Vector2, to: Vector2) -> void:
+	var along := from.direction_to(to)
+	var head := _head(from, to)
+	if head > 8:  # a flatter triangle cannot be drawn
+		button.draw_colored_polygon(PackedVector2Array([to, to - along * head + along.orthogonal() * 16,
+				to - along * head - along.orthogonal() * 16]), INK)
+
+
+func _head(from: Vector2, to: Vector2) -> float:
+	return minf(28, from.distance_to(to))  # a quick's set is short
 
 
 func _dim_to(target: float) -> void:
