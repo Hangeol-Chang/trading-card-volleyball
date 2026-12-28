@@ -441,6 +441,16 @@ func _check_cards() -> void:
 			"set cards by row")
 	_expect(Rules.set_cards([4, 1, 2, 3], 1, "rough").map(func(c): return c.id) == ["open", "back"],
 			"a rough pass has no quick")
+	var main: GDScript = load("res://main.gd")
+	for passed: String in ["A", "rough"]:  # each set card draws its own arrow, inside the court
+		for lineup: Array in [[0, 1, 2, 3], [1, 2, 3, 0], [2, 3, 0, 1], [3, 0, 1, 2]]:
+			var targets := []
+			for card: Dictionary in Rules.set_cards(lineup, Rules.SETTER, passed):
+				var arrow: PackedVector2Array = main.set_arrow(Vector3(0.75, 2.3, 1.45), card)
+				_expect(main.DIAGRAM.has_point(arrow[0]) and main.DIAGRAM.has_point(arrow[1]),
+						"the arrow is on the court: %s" % arrow)
+				_expect(targets.all(func(t): return t.distance_to(arrow[1]) > 50), "arrows differ: %s %s" % [targets, arrow[1]])
+				targets.append(arrow[1])
 	for card: String in Rules.ATTACK_ODDS:
 		var wrong := _share(Rules.attack_odds(card, false, 2, false), "blocked")
 		var one := _share(Rules.attack_odds(card, true, 1, false), "blocked")

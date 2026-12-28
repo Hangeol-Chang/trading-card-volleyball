@@ -43,6 +43,8 @@ const SPIN_FPS := 16.0
 const DECIDE := 3.0    # real seconds to tap a card
 const DIM := 0.7       # how much the court darkens while the cards are out; players and ball stay lit
 const DIM_TIME := 0.15
+const DIAGRAM := Rect2(12, 130, 306, 204)  # on a card: the near half from above, net at the top
+const DIAGRAM_DEPTH := 6.0  # metres from the net it shows, across the court's 9
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
 const STANDING := 1.8  # metres, an upright body
@@ -73,6 +75,7 @@ var court: Array[MeshInstance3D] = []  # floor, lines and net: what darkens
 var dim := 0.0
 var dimming: Tween
 var choice := -1          # the tapped card
+var set_from := Vector3.ZERO  # where the setter plays the ball, for the set cards' arrows
 var log_path := "user://decisions.csv"
 var decisions := 0        # cards applied for the player's team, and how many the player tapped
 var tapped := 0
@@ -126,6 +129,7 @@ func _record(kind: String, card: String, by_player: bool) -> void:
 # the rules wait here for a card: play the rally up to the decision, then show the cards
 func _ask(_kind: String, options: Array, pending: Dictionary, rally: Dictionary) -> int:
 	_begin(rally)
+	set_from = pending.at
 	if rally.events.is_empty():  # the serve: the ball is in the server's hand
 		await _prepare_serve(rally, pending)
 		return await _decide(options)
@@ -248,6 +252,8 @@ func _decide(options: Array) -> int:
 		button.custom_minimum_size = Vector2(330, 170)  # low enough to leave the server in sight
 		button.add_theme_font_size_override("font_size", 44)
 		_style_card(button)
+		if options[i].has("depth"):
+			_add_diagram(button, set_arrow(set_from, options[i]))
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
@@ -263,6 +269,38 @@ func _decide(options: Array) -> int:
 		cards.remove_child(button)
 		button.queue_free()
 	return choice
+
+
+# The set's arrow on a card, [setter, attacker] in the card's pixels.
+static func set_arrow(from: Vector3, card: Dictionary) -> PackedVector2Array:
+	return PackedVector2Array([_on_diagram(from.x, from.z), _on_diagram(card.x, card.depth)])
+
+
+static func _on_diagram(x: float, from_net: float) -> Vector2:
+	return DIAGRAM.position + Vector2((x + 4.5) / 9.0, from_net / DIAGRAM_DEPTH) * DIAGRAM.size
+
+
+# makes a card taller, its label on top and the court with the arrow below
+func _add_diagram(button: Button, arrow: PackedVector2Array) -> void:
+	button.custom_minimum_size.y = DIAGRAM.end.y + 12
+	for state in ["normal", "hover", "pressed"]:  # the label centres in what is left above
+		button.get_theme_stylebox(state).content_margin_bottom = DIAGRAM.size.y + 12
+	button.draw.connect(func():
+		button.draw_rect(DIAGRAM, Color("d98e4a"))
+		var line := _on_diagram(0, 3.0).y  # attack line
+		button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
+		button.draw_rect(DIAGRAM, Color.WHITE, false, 4)
+		button.draw_line(DIAGRAM.position, Vector2(DIAGRAM.end.x, DIAGRAM.position.y), Color("26232b"), 10)  # net
+		var from := arrow[0]
+		var to := arrow[1]
+		var along := from.direction_to(to)
+		var head := minf(28, from.distance_to(to))  # a quick's set is short
+		button.draw_line(from, to - along * head, Color("26232b"), 10)
+		button.draw_circle(from, 13, Color("26232b"))  # setter
+		button.draw_circle(to, 19, Color.WHITE)  # attacker
+		if head > 8:  # a flatter triangle cannot be drawn
+			button.draw_colored_polygon(PackedVector2Array([to, to - along * head + along.orthogonal() * 16,
+					to - along * head - along.orthogonal() * 16]), Color("26232b")))
 
 
 func _dim_to(target: float) -> void:

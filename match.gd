@@ -165,8 +165,7 @@ func _simulate(rally: Dictionary) -> void:
 		var block: Dictionary = await _decide(rally, other, "block", _block_cards(), setting)
 		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup, setter, passed), setting)
 		var attacker: int = chosen.attacker
-		var depth: float = {"quick": 0.6, "open": 0.8, "back": 3.6}[chosen.id]
-		var hit := court(team, chosen.x, depth, 2.9)
+		var hit := court(team, chosen.x, chosen.depth, 2.9)
 		_touch(rally, team, setter, "set", pass_to, hit, {"set": chosen.id})
 
 		var guessed: bool = block.id == lane(hit.x)
@@ -255,6 +254,7 @@ static func set_cards(lineup: Array, setter: int, passed: String) -> Array:
 			continue
 		var kind := "back" if spot in BACK_ROW else ("quick" if ROLES[p] == "MB" and passed == "A" else "open")
 		cards.append({"id": kind, "attacker": p, "x": SPOTS[spot].x * (0.4 if kind == "quick" else 1.0),
+				"depth": {"quick": 0.6, "open": 0.8, "back": 3.6}[kind],
 				"label": "%s\n%s" % [kind.to_upper(), ROLES[p]]})
 	return cards
 
