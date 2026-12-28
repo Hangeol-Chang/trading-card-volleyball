@@ -31,6 +31,7 @@ func _run() -> void:
 	await _check_matches()
 	_check_cards()
 	await _check_lineups()
+	await _check_decks()
 	await _check_stats()
 	await _check_hands()
 	await _check_receive()
@@ -1056,8 +1057,71 @@ func _check_players_screen(app: Node) -> void:
 	await _press(app, "MATCH START")
 	_expect(app.court.game.hands[0][0] == app.team.hands[0] and app.court.game.hands[1] == Rules.HANDS,
 			"the match uses the equipped cards of the home team only")
+	await _check_deck_screen(await _restart(app))
+
+
+func _check_deck_screen(app: Node) -> void:
+	var shots := OS.get_cmdline_user_args()
+	await _press(app, "DECK EDIT")
+	var texts := func(): return app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
+	for header in ["SET  5 / 5  (at least 3)", "BLOCK  5 / 5  (at least 3)", "DIG  4 / 5  (at least 3)",
+			"SERVE RECEIVE  2 / 2  (locked)"]:
+		_expect(header in texts.call(), "%s: %s" % [header, texts.call()])
+	var locked: Array = app.page.find_children("*", "Button", true, false).filter(func(b): return b.disabled)
+	_expect(locked.map(func(b): return b.text) == ["FORWARD", "BACK"], "the receive cards are locked")
+	await _press(app, "SOFT MIDDLE\nOUT")
+	_expect("A deck holds at most 5 block cards" in texts.call() and app.team.deck.block.size() == 5,
+			"a sixth block card is refused: %s" % [texts.call()])
+	await _press(app, "KILL LEFT\nIN")
+	await _press(app, "SOFT MIDDLE\nOUT")
+	_expect("BLOCK  5 / 5  (at least 3)" in texts.call() and "SOFT MIDDLE\nIN" in _buttons(app), "removed and added")
+	await _press(app, "CROSS\nIN")
+	await _press(app, "DEEP\nIN")
+	_expect("A deck needs at least 3 dig cards" in texts.call() and app.team.deck.dig.size() == 3,
+			"a second dig card cannot go: %s" % [app.team.deck.dig])
+	if not shots.is_empty():
+		await _shot(shots[0], "deck")
+	app = await _restart(app)
+	await _press(app, "DECK EDIT")
+	_expect("KILL LEFT\nOUT" in _buttons(app) and "SOFT MIDDLE\nIN" in _buttons(app)
+			and "CROSS\nOUT" in _buttons(app), "the deck is the same after a restart")
+	await _press(app, "BACK")
+	await _press(app, "MATCH START")
+	_expect(app.court.game.decks[0] == app.team.deck and app.court.game.decks[1] == Rules.DECK_POOL,
+			"the match uses the deck for the home team only")
 	app.queue_free()
 	await process_frame
+
+
+# the home team is offered only the set, block and dig cards of its deck
+func _check_decks() -> void:
+	var deck := {"set": ["quick", "open", "pipe"], "block": ["kill_left", "soft_left", "kill_right"],
+			"dig": ["straight", "feint", "deep"]}
+	var offered := {}
+	for n in 100:
+		var g := Rules.new()
+		g.rng.seed = n
+		g.decks[0] = deck
+		g.chooser = func(kind, cards, _pending, _rally, _fallback):
+			offered.get_or_add(kind, {})
+			for card: Dictionary in cards:
+				offered[kind][card.id] = true
+			_expect(cards.size() in [2, 3], "2 or 3 cards from a deck: %s" % [cards])
+			return -1
+		while g.winner < 0:
+			await g.play_rally()
+	for kind: String in ["block", "dig"]:
+		_expect(offered[kind].keys().all(func(c): return c in deck[kind]) and offered[kind].size() == deck[kind].size(),
+				"%s cards come from the deck: %s" % [kind, offered[kind].keys()])
+	# "back" shows only where no deck set fits the row, e.g. the back-row players after a rough pass
+	_expect(offered.set.has("pipe") and not offered.set.has("slide"), "sets follow the deck: %s" % [offered.set.keys()])
+	var ids := func(cards): return cards.map(func(c): return c.id)
+	_expect(ids.call(Rules.set_cards([0, 1, 2, 3], 1, "A", null, ["quick", "open", "back"])) == ["back", "quick", "back"],
+			"a full row of fitting sets")
+	_expect(ids.call(Rules.set_cards([0, 1, 2, 3], 1, "A", null, ["slide", "open", "pipe"])) == ["slide", "pipe"],
+			"a player with no set in the deck drops out")
+	_expect(ids.call(Rules.set_cards([0, 1, 2, 3], 1, "rough", null, ["quick", "slide", "pipe"])) == ["back", "open", "back"],
+			"no fitting set in the deck: the usual sets")
 
 
 # 8 line-ups with diagonal pairs, used at the start of every set; a bad save gives the default

@@ -18,6 +18,7 @@ var save_path := "user://team.json"
 var team: Team
 var player := 0  # the one open on the management screen
 var slot := []   # [kind, index] of the equipped card being replaced
+var broken := "" # the deck rule the last change would have broken
 
 
 func _ready() -> void:
@@ -38,6 +39,7 @@ func _notification(what: int) -> void:
 func show_screen(to: String) -> void:
 	screen = to
 	slot = []
+	broken = ""
 	if court:
 		court.queue_free()
 		court = null
@@ -74,6 +76,8 @@ func _fill() -> void:
 		_fill_placement()
 	elif screen == "players":
 		_fill_players()
+	else:
+		_fill_deck()
 
 
 func _fill_placement() -> void:
@@ -134,6 +138,22 @@ func _equip(card: String) -> void:
 	_change(func():
 		team.equip(player, slot[0], slot[1], card)
 		slot = [])
+
+
+func _fill_deck() -> void:
+	_text(broken if broken else "Tap a card to add it or take it out")
+	for kind: String in Rules.DECK_POOL:
+		_text("%s  %d / %d  (at least %d)" % [kind.to_upper(), team.deck[kind].size(), Team.DECK_MAX, Team.DECK_MIN])
+		var cards := _grid(3)
+		for card: String in Rules.DECK_POOL[kind]:
+			var button := _card(kind, card, _change.bind(func(): broken = team.toggle(kind, card)), cards)
+			button.toggle_mode = true
+			button.button_pressed = card in team.deck[kind]
+			button.text += "\nIN" if button.button_pressed else "\nOUT"
+	_text("SERVE RECEIVE  2 / 2  (locked)")
+	var receive := _grid(2)
+	for card: String in Rules.FORMATIONS:
+		_card("receive", card, func(): pass, receive).disabled = true
 
 
 # a button framed in the colour of its card kind
