@@ -46,6 +46,9 @@ const DIM_TIME := 0.15
 const DIAGRAM := Rect2(12, 130, 306, 204)  # on a card: the court from above, the far side at the top
 const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
 const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
+const WHOLE_COURT := Vector2(-9, 11)  # for a serve, hit from behind the near end line
+const DIG_HALF := Vector2(0, 7.2)     # the near half, with room behind the back-row spots
+const DIG_STRETCH := 1.6              # dig arrows are longer than the move, to read on a phone
 const INK := Color("26232b")
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
@@ -79,6 +82,7 @@ var dimming: Tween
 var choice := -1          # the tapped card
 var asked := ""           # the kind of the decision under way
 var asked_at := Vector3.ZERO  # where the ball is played next, for the arrows on the cards
+var asked_lineup := []        # the player's team, for where its defenders start on a dig card
 var log_path := "user://decisions.csv"
 var decisions := 0        # cards applied for the player's team, and how many the player tapped
 var tapped := 0
@@ -134,6 +138,7 @@ func _ask(kind: String, options: Array, pending: Dictionary, rally: Dictionary) 
 	_begin(rally)
 	asked = kind
 	asked_at = pending.at
+	asked_lineup = rally.lineup[0]
 	if rally.events.is_empty():  # the serve: the ball is in the server's hand
 		await _prepare_serve(rally, pending)
 		return await _decide(options)
@@ -257,6 +262,10 @@ func _decide(options: Array) -> int:
 		button.add_theme_font_size_override("font_size", 44)
 		_style_card(button)
 		match asked:
+			"serve":
+				_add_diagram(button, WHOLE_COURT, _draw_serve.bind(button, options[i].id, serve_path(asked_at, options[i].id)))
+			"dig":
+				_add_diagram(button, DIG_HALF, _draw_dig.bind(button, dig_moves(asked_lineup, options[i])))
 			"set":
 				_add_diagram(button, NEAR_HALF, _draw_set.bind(button, set_arrow(asked_at, options[i])))
 			"attack":
@@ -302,6 +311,34 @@ static func attack_path(from: Vector3, card: String) -> PackedVector2Array:
 	return path
 
 
+# The ball's path on a serve card, server first: the usual course of that serve, not the landing the
+# rules will roll. A float wobbles on its way.
+static func serve_path(from: Vector3, card: String) -> PackedVector2Array:
+	var to: Vector2 = {"safe": Vector2(0, -4), "float": Vector2(-2.8, -5), "power": Vector2(-3.2, -8)}[card]
+	var start := _on_diagram(from.x, from.z, WHOLE_COURT)
+	var end := _on_diagram(to.x, to.y, WHOLE_COURT)
+	if card != "float":
+		return PackedVector2Array([start, end])
+	var path := PackedVector2Array()
+	var across := start.direction_to(end).orthogonal()
+	for i in 49:
+		var t := i / 48.0
+		path.append(start.lerp(end, t) + across * sin(t * TAU * 3) * 12)
+	return path
+
+
+# A dig card's moves: [start, arrow tip] for each defender who is not blocking.
+static func dig_moves(lineup: Array, card: Dictionary) -> Array:
+	var moves := []
+	for spot in 4:
+		if card.spots.has(lineup[spot]):
+			var from := Rules.SPOTS[spot]
+			var to: Vector3 = card.spots[lineup[spot]]
+			var tip := from.lerp(Vector2(to.x, to.z), DIG_STRETCH)
+			moves.append(PackedVector2Array([_on_diagram(from.x, from.y, DIG_HALF), _on_diagram(tip.x, tip.y, DIG_HALF)]))
+	return moves
+
+
 # A block card's marks: the move's arrow [start, end], then one spot per blocker at the net.
 static func block_marks(card: Dictionary) -> PackedVector2Array:
 	var x: float = Rules.LANES[card.id]
@@ -322,8 +359,8 @@ func _add_diagram(button: Button, span: Vector2, play: Callable) -> void:
 		button.get_theme_stylebox(state).content_margin_bottom = DIAGRAM.size.y + 12
 	button.draw.connect(func():
 		button.draw_rect(DIAGRAM, Color("d98e4a"))
-		for from_net: float in [-3.0, 3.0]:  # attack lines
-			if from_net > span.x:
+		for from_net: float in [-3.0, 3.0, 9.0]:  # attack lines and the near end line
+			if from_net > span.x and from_net < span.y:
 				var line := _on_diagram(0, from_net, span).y
 				button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
 		button.draw_rect(DIAGRAM, Color.WHITE, false, 4)
@@ -352,6 +389,30 @@ func _draw_attack(button: Button, card: String, path: PackedVector2Array) -> voi
 		button.draw_circle(path[i + 1], 9, INK)  # off the block
 	_draw_arrow(button, path[-2], to)
 	_draw_head(button, path[-2], to)
+
+
+# a safe serve is soft (dashed, to a ring), a float a wavy line, a power serve a hard arrow
+func _draw_serve(button: Button, card: String, path: PackedVector2Array) -> void:
+	button.draw_circle(path[0], 13, INK)  # the server
+	match card:
+		"safe":
+			button.draw_dashed_line(path[0], path[-1], Color.WHITE, 8, 12)
+			button.draw_arc(path[-1], 14, 0, TAU, 24, Color.WHITE, 6)
+		"float":
+			button.draw_polyline(path, Color.WHITE, 8)
+			button.draw_arc(path[-1], 14, 0, TAU, 24, Color.WHITE, 6)
+		"power":
+			_draw_arrow(button, path[0], path[-1])
+			_draw_head(button, path[0], path[-1])
+
+
+# each defender where they stand now, with an arrow to where they go
+func _draw_dig(button: Button, moves: Array) -> void:
+	for move: PackedVector2Array in moves:
+		button.draw_circle(move[0], 15, Color.WHITE)  # defender
+		button.draw_arc(move[0], 15, 0, TAU, 24, INK, 4)
+		_draw_arrow(button, move[0], move[1])
+		_draw_head(button, move[0], move[1])
 
 
 func _draw_block(button: Button, marks: PackedVector2Array) -> void:

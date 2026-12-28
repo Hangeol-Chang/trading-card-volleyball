@@ -461,6 +461,26 @@ func _check_cards() -> void:
 					"%s: from the hitter over the net: %s" % [card, path])
 			_expect(ends.all(func(e): return e.distance_to(path[-1]) > 20), "%s: its own end: %s %s" % [card, ends, path[-1]])
 			ends.append(path[-1])
+	var served := []  # each serve card draws its own path, over the net
+	var far: float = main._on_diagram(0, 0, main.WHOLE_COURT).y
+	for card: String in Rules.SERVE_ODDS:
+		var path: PackedVector2Array = main.serve_path(Rules.court(0, 2.5, 9.8, 2.8), card)
+		_expect(Array(path).all(func(p): return main.DIAGRAM.has_point(p)), "%s: the serve is on the court" % card)
+		_expect(path[0].y > far and path[-1].y < far, "%s: from the server over the net: %s" % [card, path])
+		_expect(served.all(func(e): return e.distance_to(path[-1]) > 20), "%s: its own end: %s %s" % [card, served, path[-1]])
+		served.append(path[-1])
+	var rules := Rules.new()
+	for blockers: Array in [[1], [2], [1, 2]]:  # each dig card sends the defenders somewhere else
+		for hit_x: float in [-2.5, 0.0, 2.5]:
+			var pictures := []
+			for expect: String in Rules.DEFENCES:
+				var moves: Array = main.dig_moves([0, 1, 2, 3],
+						{"spots": rules._defence(0, [0, 1, 2, 3], blockers, hit_x, expect)})
+				_expect(moves.size() == 4 - blockers.size()
+						and moves.all(func(m): return main.DIAGRAM.has_point(m[0]) and main.DIAGRAM.has_point(m[1])),
+						"%s: one arrow on the court per defender: %s" % [expect, moves])
+				_expect(str(moves) not in pictures, "%s: its own picture" % expect)
+				pictures.append(str(moves))
 	var lanes := []
 	for lane: String in Rules.LANES:
 		for count in [1, 2]:

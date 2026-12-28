@@ -179,8 +179,9 @@ func _simulate(rally: Dictionary) -> void:
 				"blockers": blockers, "block_x": block_x}
 		var card: Dictionary = await _decide(rally, team, "attack", _attack_cards(chosen.id), swing)
 		var defence: Dictionary = await _decide(rally, other, "dig",
-				DEFENCES.map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper()}), swing)
-		var spots := _defence(other, rally.lineup[other], blockers, hit.x, defence.id)
+				DEFENCES.map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
+						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing)
+		var spots: Dictionary = defence.spots
 
 		var attack: String = _roll(attack_odds(card.id, guessed, blockers.size(), defence.id == card.id))
 		var right := hit.x * side(other)  # the attack's x as the defenders see it
