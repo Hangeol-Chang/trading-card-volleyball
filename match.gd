@@ -11,6 +11,11 @@ const TARGET := 5
 const SETS_TO_WIN := 2
 # metres a player can cover while that ball is in the air
 const REACH := {"serve": 11.0, "attack": 4.5, "block": 6.5}
+# metres from the net of the receivers in [front row, back row], by the receive card
+const FORMATIONS := {"forward": Vector2(PULL_OFF, 5.0), "back": Vector2(4.5, 7.5)}
+# on a serve's ace and rough-pass chance: the card that matches its depth, and the one that does not
+const RECEIVE_FITS := 0.7
+const RECEIVE_MISSES := 1.4
 # base spot of positions 1..4: metres to the team's own right, metres from the net
 const SPOTS: Array[Vector2] = [Vector2(2.5, 6), Vector2(2.5, 2), Vector2(-2.5, 2), Vector2(-2.5, 6)]
 # outcome odds as relative weights, first placeholders to tune by play. Landing spots are rolled in
@@ -111,10 +116,21 @@ static func court(team: int, right: float, from_net: float, height: float) -> Ve
 	return Vector3(side(team) * right, height, side(team) * from_net)
 
 
-# where a player of the team taking a serve or passing stands: front-row spikers pull off the net
-static func receive_spot(team: int, spot: int, player: int) -> Vector3:
-	var off := not spot in BACK_ROW and player != SETTER
-	return court(team, SPOTS[spot].x, PULL_OFF if off else SPOTS[spot].y, 0)
+# where a player of the team taking a serve or passing stands: front-row spikers pull off the net. With
+# a "formation" the receivers stand by that card. The setter does not receive and keeps their spot.
+static func receive_spot(team: int, spot: int, player: int, formation := "") -> Vector3:
+	var from_net: float = SPOTS[spot].y
+	if player != SETTER:
+		if formation:
+			from_net = FORMATIONS[formation][int(spot in BACK_ROW)]
+		elif not spot in BACK_ROW:
+			from_net = PULL_OFF
+	return court(team, SPOTS[spot].x, from_net, 0)
+
+
+# forward is for a short serve, back for every other one
+static func receive_factor(serve: String, formation: String) -> float:
+	return RECEIVE_FITS if (formation == "forward") == (serve == "short") else RECEIVE_MISSES
 
 
 # where the i-th blocker (nearest the attack first) jumps, against an attack hit at x "hit_x"
@@ -173,7 +189,14 @@ func _simulate(rally: Dictionary) -> void:
 	var serves: Array = hands[team][server_id].serve.map(func(id): return {"id": id, "label": SERVE_LABELS[id] + "\nSERVE"})
 	var serve_card: Dictionary = await _decide(rally, team, "serve", serves,
 			{"team": team, "player": server_id, "action": "serve", "at": from})
-	var serve: String = _roll(serve_odds(serve_card.id, stats[team][server_id]))
+	# the receivers choose before they see where the serve goes
+	var formation: String = (await _decide(rally, other, "receive",
+			FORMATIONS.keys().map(func(id): return {"id": id, "label": id.to_upper() + "\nRECEIVE"}),
+			{"team": team, "player": server_id, "action": "serve", "at": from})).id
+	var fit := receive_factor(serve_card.id, formation)
+	var odds_of_serve := serve_odds(serve_card.id, stats[team][server_id])
+	odds_of_serve.ace *= fit
+	var serve: String = _roll(odds_of_serve)
 	var to: Vector3
 	match serve:
 		"net":
@@ -185,7 +208,7 @@ func _simulate(rally: Dictionary) -> void:
 		"received":
 			var depth := rng.randf_range(1.0, 2.5) if serve_card.id == "short" else rng.randf_range(3.0, 7.5)
 			to = court(other, rng.randf_range(-3.5, 3.5), depth, 0.8)
-	_touch(rally, team, server_id, "serve", from, to, {"card": serve_card.id})
+	_touch(rally, team, server_id, "serve", from, to, {"card": serve_card.id, "formation": formation})
 	if serve != "received":
 		_end(rally, team if serve == "ace" else other,
 				{"net": "Serve into net", "out": "Serve out", "ace": "Serve ace"}[serve])
@@ -195,7 +218,7 @@ func _simulate(rally: Dictionary) -> void:
 	var waiting := {}
 	for spot in 4:
 		var p: int = rally.lineup[team][spot]
-		waiting[p] = receive_spot(team, spot, p)
+		waiting[p] = receive_spot(team, spot, p, formation)
 	var receiver := _receiver(team, rally.lineup[team], to, REACH.serve, [], 0.0, false, waiting)
 	var incoming := "serve"
 	while true:
@@ -206,11 +229,14 @@ func _simulate(rally: Dictionary) -> void:
 		if receiver == SETTER:
 			setter = _pick(lineup.filter(func(p): return p != SETTER and p != LIBERO))
 		var chance := rough_chance(incoming, stats[team][receiver], rally.events.size())
+		if incoming == "serve":
+			chance *= fit
 		var passed := "rough" if rng.randf() < chance else "A"
 		var pass_to := court(team, rng.randf_range(0.0, 1.5), rng.randf_range(0.8, 1.5), 2.3)
 		if passed == "rough":
 			pass_to = court(team, rng.randf_range(-2.0, 2.0), rng.randf_range(2.0, 3.2), 2.3)
-		_touch(rally, team, receiver, "receive", from, pass_to, {"pass": passed})
+		_touch(rally, team, receiver, "receive", from, pass_to,
+				{"pass": passed, "formation": formation if incoming == "serve" else ""})
 
 		var setting := {"team": team, "player": setter, "action": "set", "at": pass_to}
 		# the defence commits to a block before it sees the set

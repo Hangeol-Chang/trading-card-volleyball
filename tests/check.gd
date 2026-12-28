@@ -29,6 +29,7 @@ func _run() -> void:
 	_check_cards()
 	await _check_stats()
 	await _check_hands()
+	await _check_receive()
 	await _check_taps()
 	await _check_occlusion()
 	await _check_scene()
@@ -184,8 +185,8 @@ func _check_receiver(rally: Dictionary, events: Array, i: int) -> void:
 	for spot in 4:
 		var p: int = lineup[spot]
 		var at := Vector2(Rules.SPOTS[spot].x, Rules.SPOTS[spot].y) * Rules.side(e.team)
-		if last.action == "serve" and spot in [1, 2] and p != Rules.SETTER:
-			at.y = 3.2 * Rules.side(e.team)
+		if last.action == "serve" and p != Rules.SETTER:  # by the receive card
+			at.y = {"forward": [3.2, 5.0], "back": [4.5, 7.5]}[last.formation][int(spot in Rules.BACK_ROW)] * Rules.side(e.team)
 		var block: int = attack.blockers.find(p) if attack.action == "attack" else -1
 		if block >= 0:
 			if last.action == "attack":
@@ -309,6 +310,13 @@ func _check_scene() -> void:
 					if p.visible:
 						hit.at[p] = p.position
 				if action == "serve":
+					var receiving: int = 1 - main.touch.team
+					for spot in 4:  # the receivers stand by the card as the ball is hit
+						var id: int = main.playing.lineup[receiving][spot]
+						var at: Vector3 = main._player(receiving, id).position
+						var want := Rules.receive_spot(receiving, spot, id, main.touch.formation)
+						_expect(id == Rules.SETTER or at.distance_to(want) < 0.05,
+								"%s receive: %s at %s, not %s" % [main.touch.formation, id, at, want])
 					for spot in 4:
 						var team: int = 1 - main.touch.team
 						var id: int = main.game.rotation[team][spot]
@@ -441,7 +449,7 @@ func _check_cards() -> void:
 				var e: Dictionary = rally.events[i]
 				if e.action == "attack":
 					_expect(rally.events[i - 1].set != "quick" or e.card not in ["cross", "cut"], "no cross or cut after a quick")
-	var counts := {"serve": 7, "attack": 8, "block": 6, "dig": 4, "set": 5}
+	var counts := {"serve": 7, "attack": 8, "block": 6, "dig": 4, "set": 5, "receive": 2}
 	for kind: String in counts:
 		_expect(seen[kind].size() == counts[kind], "every %s card turns up: %s" % [kind, seen[kind].keys()])
 	_expect(Rules.set_cards([0, 1, 2, 3], 1, "A").map(func(c): return c.id) == ["back", "quick", "back"],
@@ -618,6 +626,37 @@ func _check_hands() -> void:
 			"one card fits a quick")
 
 
+# forward receives a short serve better, back a deep one
+func _check_receive() -> void:
+	for spot in 4:  # the card moves the receivers, not the setter
+		for card: String in Rules.FORMATIONS:
+			_expect(Rules.receive_spot(0, spot, Rules.SETTER, card) == Rules.court(0, Rules.SPOTS[spot].x, Rules.SPOTS[spot].y, 0),
+					"the setter keeps their spot")
+		_expect(Rules.receive_spot(0, spot, 0, "forward").z < Rules.receive_spot(0, spot, 0, "back").z, "forward is nearer the net")
+	for serve: String in ["short", "power"]:
+		var lost := {}  # card -> [aces, rough first passes] against the far team's serve
+		for card: String in Rules.FORMATIONS:
+			lost[card] = [0, 0]
+			for n in 400:
+				var g := Rules.new()
+				g.rng.seed = n
+				g.server = 1
+				for p in Rules.ROLES.size() - 1:
+					g.hands[1][p].serve = [serve]
+				g.chooser = func(kind, cards, _pending, _rally, _fallback):
+					return cards.map(func(c): return c.id).find(card) if kind == "receive" else -1
+				var rally: Dictionary = await g.play_rally()
+				lost[card][0] += int(rally.reason == "Serve ace")
+				lost[card][1] += int(rally.events.size() > 1 and rally.events[1].pass == "rough")
+		var good := "forward" if serve == "short" else "back"
+		var bad := "back" if serve == "short" else "forward"
+		_expect(lost[good][0] < lost[bad][0] and lost[good][1] < lost[bad][1], "%s serve: %s" % [serve, lost])
+		var worst := _player_with(0)
+		var best := _player_with(1000)
+		_expect(_share(Rules.serve_odds(serve, best), "ace") * Rules.RECEIVE_FITS
+				< _share(Rules.serve_odds(serve, worst), "ace") * Rules.RECEIVE_MISSES, "the right card outweighs the stats")
+
+
 # every stat that changes results at "value", or average for -1
 func _player_with(value: int) -> Dictionary:
 	var player := {}
@@ -693,8 +732,10 @@ func _check_taps() -> void:
 		if waited == 1:
 			asked += 1
 			var label: String = main.cards.get_child(0).text
-			var kind := "serve" if "SERVE" in label else ("dig" if "EXPECT" in label else (
-					"block" if "BLOCK\n" in label and " x" in label else ("set" if "\nMB" in label or "\nOH" in label or "\nS" in label else "attack")))
+			var kind := "receive" if "RECEIVE" in label else ("serve" if "SERVE" in label else ("dig" if "EXPECT" in label else (
+					"block" if "BLOCK\n" in label and " x" in label else ("set" if "\nMB" in label or "\nOH" in label or "\nS" in label else "attack"))))
+			if kind == "receive":
+				_expect(count == 2 and main.action == "held", "two receive cards, before the toss: %d %s" % [count, main.action])
 			kinds[kind] = true
 			if kind == "attack":  # the block is coming while the player chooses
 				_expect(main.action == "set", "attack cards show while the set is in the air: " + main.action)
@@ -712,7 +753,7 @@ func _check_taps() -> void:
 			_expect(false, "cards resolve within 3 seconds")
 			break
 	_expect(timeouts > 0, "a decision times out")
-	_expect(kinds.size() == 5, "every kind of card shows: %s" % [kinds.keys()])
+	_expect(kinds.size() == 6, "every kind of card shows: %s" % [kinds.keys()])
 	var by_player := applied.filter(func(d): return d[2]).size()
 	_expect(by_player > 0 and by_player < applied.size(), "taps and timeouts both happen: %d of %d" % [by_player, applied.size()])
 	_expect("YOUR PICKS %d / %d" % [by_player, applied.size()] in main.note_label.text,

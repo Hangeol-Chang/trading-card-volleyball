@@ -52,7 +52,7 @@ const BAND := Rect2(8, 8, 314, 48)          # on a card: the kind's name, on its
 const NAME_BOX := Rect2(12, 62, 306, 130)    # room for a two-line label
 const DIAGRAM := Rect2(12, 200, 306, 204)  # the court from above, the far side at the top
 const KIND_COLOURS := {"serve": Color("2e7d32"), "set": Color("1565c0"), "attack": Color("c62828"),
-		"block": Color("6a1b9a"), "dig": Color("8a5a00")}  # the frame and band of a card
+		"block": Color("6a1b9a"), "dig": Color("8a5a00"), "receive": Color("00695c")}  # the frame and band of a card
 const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
 const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
 const WHOLE_COURT := Vector2(-9, 11)  # for a serve, hit from behind the near end line
@@ -260,10 +260,16 @@ func _prepare_serve(rally: Dictionary, serve: Dictionary) -> void:
 
 # the server tosses, steps in and jumps; the toss ends on the raised hand, where the serve flight starts
 func _toss() -> void:
-	var server := _toucher(playing.events[0])
+	var serve: Dictionary = playing.events[0]
+	var server := _toucher(serve)
 	action = "toss"
 	server.animation = "backswing_" + server.get_meta("side")
-	await _fly(held, contact, TOSS[0], TOSS[1], {server: takeoff}, server)
+	var moves := {server: takeoff}
+	var team: int = 1 - serve.team
+	for spot in 4:  # the receivers take the places of their card before the ball is hit
+		var id: int = playing.lineup[team][spot]
+		moves[_player(team, id)] = Rules.receive_spot(team, spot, id, serve.formation)
+	await _fly(held, contact, TOSS[0], TOSS[1], moves, server)
 
 
 # shows the cards until one is tapped or DECIDE real seconds pass
@@ -286,6 +292,8 @@ func _decide(options: Array) -> int:
 				_add_diagram(button, BOTH_HALVES, _draw_attack.bind(button, options[i].id, attack_path(asked_at, options[i].id)))
 			"block":
 				_add_diagram(button, NEAR_HALF, _draw_block.bind(button, options[i].style, block_marks(options[i])))
+			"receive":  # shortcut: an empty court until the receive pictures (epic-card-design story 4)
+				_add_diagram(button, NEAR_HALF, func(): pass)
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
@@ -554,6 +562,8 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 		waiting = 1 - now.team
 	elif now and now.action == "receive":
 		waiting = now.team
+	# the receive card holds from the serve to the pass
+	var formation: String = (now if now else next).get("formation", "")
 	var pulling := []  # spikers who run back as soon as they land
 	for team in 2:
 		for spot in 4:
@@ -561,7 +571,7 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 			var p := _player(team, id)
 			moves[p] = _base(team, spot)
 			if team == waiting:
-				var back := Rules.receive_spot(team, spot, id)
+				var back := Rules.receive_spot(team, spot, id, formation)
 				if back != moves[p]:
 					pulling.append(p)
 				moves[p] = back
