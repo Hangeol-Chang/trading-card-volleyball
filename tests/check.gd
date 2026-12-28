@@ -494,6 +494,8 @@ func _check_taps() -> void:
 		if asked % 2 == 1 and waited == 20:  # tap every other decision, leave the rest to the clock
 			var button: Button = main.cards.get_child(count - 1)
 			button.pressed.emit()
+		if waited == 19:
+			_expect(_lit(main) < 0.5, "the court is dark while the cards are out: %f" % _lit(main))
 		if open > 3.5:
 			_expect(false, "cards resolve within 3 seconds")
 			break
@@ -506,8 +508,15 @@ func _check_taps() -> void:
 	_expect(lines.size() == applied.size(), "one log line per decision: %d, %d" % [lines.size(), applied.size()])
 	_expect(lines[0].ends_with("player") or lines[0].ends_with("auto"), "a log line says who chose")
 	DirAccess.remove_absolute(main.log_path)
+	_expect(is_equal_approx(_lit(main), 1.0), "the court lights up again: %f" % _lit(main))
 	main.queue_free()
 	cards_checked = true
+
+
+# brightness of the orange court floor, as a share of its own colour
+func _lit(main: Node) -> float:
+	var floor_mesh: MeshInstance3D = main.court[1]
+	return floor_mesh.material_override.albedo_color.v / (floor_mesh.get_meta("color") as Color).v
 
 
 # a player covers the ball only when the ball is farther down the court than that player

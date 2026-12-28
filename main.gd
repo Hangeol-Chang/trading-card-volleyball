@@ -41,6 +41,8 @@ const BALL_SHEET := preload("res://sprites/ball_sheet.png")  # one spin, 16 px f
 const BALL_SIZE := 0.6   # metres; oversized so it reads on a phone
 const SPIN_FPS := 16.0
 const DECIDE := 3.0    # real seconds to tap a card
+const DIM := 0.7       # how much the court darkens while the cards are out; players and ball stay lit
+const DIM_TIME := 0.15
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
@@ -62,6 +64,9 @@ var action := ""  # the touch whose ball is in the air; "held" and "toss" before
 var touch := {}   # its event
 var cards: HBoxContainer  # the card buttons of the decision under way
 var clock: ProgressBar    # its time left
+var court: Array[MeshInstance3D] = []  # floor, lines and net: what darkens
+var dim := 0.0
+var dimming: Tween
 var choice := -1          # the tapped card
 var log_path := "user://decisions.csv"
 var decisions := 0        # cards applied for the player's team, and how many the player tapped
@@ -237,19 +242,49 @@ func _decide(options: Array) -> int:
 		button.text = options[i].label
 		button.custom_minimum_size = Vector2(330, 170)  # low enough to leave the server in sight
 		button.add_theme_font_size_override("font_size", 44)
+		_style_card(button)
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
+	_dim_to(DIM)
 	var left := DECIDE
 	while choice < 0 and left > 0:
 		clock.value = left
 		await get_tree().process_frame
 		left -= get_process_delta_time() / Engine.time_scale
 	cards.get_parent().visible = false
+	_dim_to(0.0)
 	for button in cards.get_children():
 		cards.remove_child(button)
 		button.queue_free()
 	return choice
+
+
+func _dim_to(target: float) -> void:
+	if dimming:  # the next cards can open before the court is back
+		dimming.kill()
+	dimming = create_tween()
+	dimming.tween_method(_set_dim, dim, target, DIM_TIME)
+
+
+func _set_dim(value: float) -> void:
+	dim = value
+	for node in court:
+		var mat: StandardMaterial3D = node.material_override
+		mat.albedo_color = (node.get_meta("color") as Color).darkened(dim)
+
+
+# white faces with dark text, so the cards stand out of the darkened court
+func _style_card(button: Button) -> void:
+	for state in ["normal", "hover", "pressed"]:
+		var face := StyleBoxFlat.new()
+		face.bg_color = Color("ffe9a8") if state == "pressed" else Color("f4f2ee")
+		face.border_color = Color("ff7a1a")
+		face.set_border_width_all(8)
+		face.set_corner_radius_all(20)
+		button.add_theme_stylebox_override(state, face)
+	for color in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		button.add_theme_color_override(color, Color("26232b"))
 
 
 # Poses everyone for the flight that follows touch "now" and returns where each player runs to
@@ -538,7 +573,9 @@ func _build_court() -> void:
 func _box(size: Vector3, at: Vector3, color: Color) -> void:
 	var mesh := BoxMesh.new()
 	mesh.size = size
-	_mesh(mesh, at, color)
+	var node := _mesh(mesh, at, color)
+	node.set_meta("color", color)
+	court.append(node)
 
 
 func _mesh(mesh: Mesh, at: Vector3, color: Color) -> MeshInstance3D:
