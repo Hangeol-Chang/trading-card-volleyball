@@ -48,7 +48,11 @@ const SLIDE_TIME := 0.2
 const RISE := 300.0    # pixels the tapped card goes up as it fades
 const RISE_TIME := 0.35
 const CLOCK := 150     # pixels across the countdown ring
-const DIAGRAM := Rect2(12, 130, 306, 204)  # on a card: the court from above, the far side at the top
+const BAND := Rect2(8, 8, 314, 48)          # on a card: the kind's name, on its colour
+const NAME_BOX := Rect2(12, 62, 306, 130)    # room for a two-line label
+const DIAGRAM := Rect2(12, 200, 306, 204)  # the court from above, the far side at the top
+const KIND_COLOURS := {"serve": Color("2e7d32"), "set": Color("1565c0"), "attack": Color("c62828"),
+		"block": Color("6a1b9a"), "dig": Color("8a5a00")}  # the frame and band of a card
 const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
 const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
 const WHOLE_COURT := Vector2(-9, 11)  # for a serve, hit from behind the near end line
@@ -266,7 +270,7 @@ func _decide(options: Array) -> int:
 	for i in options.size():
 		var button := Button.new()
 		button.text = options[i].label
-		button.custom_minimum_size = Vector2(330, 170)  # _add_diagram makes it taller
+		button.custom_minimum_size = Vector2(330, DIAGRAM.end.y + 12)
 		button.add_theme_font_size_override("font_size", 44)
 		_style_card(button)
 		match asked:
@@ -401,18 +405,21 @@ static func _on_diagram(x: float, from_net: float, span: Vector2) -> Vector2:
 	return DIAGRAM.position + Vector2((x + 4.5) / 9.0, (from_net - span.x) / (span.y - span.x)) * DIAGRAM.size
 
 
-# makes a card taller, its label on top and the court with the play below
+# inside the frame: the kind band, the box the label sits in and the window with the play
 func _add_diagram(button: Button, span: Vector2, play: Callable) -> void:
-	button.custom_minimum_size.y = DIAGRAM.end.y + 12
-	for state in ["normal", "hover", "pressed"]:  # the label centres in what is left above
-		button.get_theme_stylebox(state).content_margin_bottom = DIAGRAM.size.y + 12
+	var kind := asked  # the next decision can open while this card is still leaving
 	button.draw.connect(func():
+		button.draw_rect(BAND, KIND_COLOURS[kind])
+		button.draw_string(button.get_theme_default_font(), Vector2(BAND.position.x, BAND.end.y - 11), kind.to_upper(),
+				HORIZONTAL_ALIGNMENT_CENTER, BAND.size.x, 34, Color.WHITE)
+		button.draw_rect(NAME_BOX, INK, false, 4)  # outline only: the label is already drawn
 		button.draw_rect(DIAGRAM, Color("d98e4a"))
 		for from_net: float in [-3.0, 3.0, 9.0]:  # attack lines and the near end line
 			if from_net > span.x and from_net < span.y:
 				var line := _on_diagram(0, from_net, span).y
 				button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
 		button.draw_rect(DIAGRAM, Color.WHITE, false, 4)
+		button.draw_rect(DIAGRAM.grow(3), INK, false, 3)  # the window's border
 		var net := _on_diagram(0, 0, span).y
 		button.draw_line(Vector2(DIAGRAM.position.x, net), Vector2(DIAGRAM.end.x, net), INK, 10)
 		play.call())
@@ -503,14 +510,16 @@ func _set_dim(value: float) -> void:
 		mat.albedo_color = (node.get_meta("color") as Color).darkened(dim)
 
 
-# white faces with dark text, so the cards stand out of the darkened court
+# white faces with dark text, so the cards stand out of the darkened court; the frame has the kind's colour
 func _style_card(button: Button) -> void:
 	for state in ["normal", "hover", "pressed"]:
 		var face := StyleBoxFlat.new()
 		face.bg_color = Color("ffe9a8") if state == "pressed" else Color("f4f2ee")
-		face.border_color = Color("ff7a1a")
+		face.border_color = KIND_COLOURS[asked]
 		face.set_border_width_all(8)
 		face.set_corner_radius_all(20)
+		face.content_margin_top = NAME_BOX.position.y  # the label centres in the name box
+		face.content_margin_bottom = DIAGRAM.end.y + 12 - NAME_BOX.end.y
 		button.add_theme_stylebox_override(state, face)
 	for color in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
 		button.add_theme_color_override(color, Color("26232b"))
