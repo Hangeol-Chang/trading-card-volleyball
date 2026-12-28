@@ -6,6 +6,7 @@ const ROLES: Array[String] = ["MB", "S", "MB", "OH", "L"]
 const SETTER := 1
 const LIBERO := 4
 const BACK_ROW := [0, 3]  # rotation indices of positions 1 and 4; 1 and 2 are the front row
+const PULL_OFF := 3.2  # metres from the net a front-row spiker waits at, to run up from
 const TARGET := 5
 const SETS_TO_WIN := 2
 # metres a player can cover while that ball is in the air
@@ -57,6 +58,12 @@ static func side(team: int) -> float:
 # a point in a team's half, seen from that team facing the net
 static func court(team: int, right: float, from_net: float, height: float) -> Vector3:
 	return Vector3(side(team) * right, height, side(team) * from_net)
+
+
+# where a player of the team taking a serve or passing stands: front-row spikers pull off the net
+static func receive_spot(team: int, spot: int, player: int) -> Vector3:
+	var off := not spot in BACK_ROW and player != SETTER
+	return court(team, SPOTS[spot].x, PULL_OFF if off else SPOTS[spot].y, 0)
 
 
 # where the i-th blocker (nearest the attack first) jumps, against an attack hit at x "hit_x"
@@ -134,7 +141,11 @@ func _simulate(rally: Dictionary) -> void:
 		return
 
 	team = other
-	var receiver := _receiver(team, rally.lineup[team], to, REACH.serve)
+	var waiting := {}
+	for spot in 4:
+		var p: int = rally.lineup[team][spot]
+		waiting[p] = receive_spot(team, spot, p)
+	var receiver := _receiver(team, rally.lineup[team], to, REACH.serve, [], 0.0, false, waiting)
 	var incoming := "serve"
 	while true:
 		other = 1 - team
@@ -313,7 +324,7 @@ func _defence(team: int, lineup: Array, blockers: Array, hit_x: float, expect: S
 
 
 # Who plays a ball coming down at "to": the nearest non-setter, counting from where the team stands
-# when the ball is hit ("spots" for those who moved to defend). The setter takes it only if no one else can get there. A dig leaves
+# when the ball is hit ("spots" for those who moved to defend or to receive a serve). The setter takes it only if no one else can get there. A dig leaves
 # out the players who are blocking.
 func _receiver(team: int, lineup: Array, to: Vector3, reach: float, blockers := [], hit_x := 0.0,
 		dig := false, spots := {}) -> int:

@@ -292,10 +292,24 @@ func _style_card(button: Button) -> void:
 func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 	var moves := {}
 	var poses := {}
+	var waiting := -1  # the team about to take a serve, or passing: its front-row spikers stand off the net
+	if next and next.action == "serve":
+		waiting = 1 - next.team
+	elif now and now.action == "serve":
+		waiting = 1 - now.team
+	elif now and now.action == "receive":
+		waiting = now.team
+	var pulling := []  # spikers who run back as soon as they land
 	for team in 2:
 		for spot in 4:
-			var p := _player(team, rally.lineup[team][spot])
+			var id: int = rally.lineup[team][spot]
+			var p := _player(team, id)
 			moves[p] = _base(team, spot)
+			if team == waiting:
+				var back := Rules.receive_spot(team, spot, id)
+				if back != moves[p]:
+					pulling.append(p)
+				moves[p] = back
 			poses[p] = "ready" if now and now.team != team else "idle"
 	if now:
 		for id in now.blockers:  # stay up while the attack reaches the net
@@ -320,7 +334,7 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 				moves[blocker] = Rules.block_spot(other, next.block_x, i) + Vector3.UP * JUMP.block
 				poses[blocker] = "block"
 	for p: AnimatedSprite3D in moves:  # come down where you are; walk off on the next flight
-		if p.position.y > 0 and moves[p].y == 0 and p != _toucher(next):
+		if p.position.y > 0 and moves[p].y == 0 and p != _toucher(next) and p not in pulling:
 			moves[p] = Vector3(p.position.x, 0, p.position.z)
 	for p: AnimatedSprite3D in poses:
 		p.animation = "%s_%s" % [poses[p], p.get_meta("side")]

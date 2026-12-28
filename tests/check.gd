@@ -182,6 +182,8 @@ func _check_receiver(rally: Dictionary, events: Array, i: int) -> void:
 	for spot in 4:
 		var p: int = lineup[spot]
 		var at := Vector2(Rules.SPOTS[spot].x, Rules.SPOTS[spot].y) * Rules.side(e.team)
+		if last.action == "serve" and spot in [1, 2] and p != Rules.SETTER:
+			at.y = 3.2 * Rules.side(e.team)
 		var block: int = attack.blockers.find(p) if attack.action == "attack" else -1
 		if block >= 0:
 			if last.action == "attack":
@@ -230,6 +232,7 @@ func _check_scene() -> void:
 	var bounce := {}   # the bounce under way
 	var setters := 0
 	var chases := 0
+	var approach := {}  # what _check_approach saw
 	var bounces := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -336,9 +339,13 @@ func _check_scene() -> void:
 			if not is_same(main.touch, touch):
 				if main.touch:
 					_check_touch(main, main.touch, touch, still)
+					_check_approach(main, main.touch, touch, approach)
 				touch = main.touch
-				for p in chased:  # only the next toucher has a reason to hurry off
-					_expect(touch and p == main._player(touch.team, touch.player), "a landed player does not dash off")
+				for p in chased:  # only the next toucher and a spiker pulling off have a reason to hurry off
+					var who: int = main.players.find(p)
+					_expect(touch and p == main._player(touch.team, touch.player)
+							or touch and touch.action == "set" and who / 5 == touch.team
+							and main.playing.lineup[touch.team].find(who % 5) in [1, 2], "a landed player does not dash off")
 				landed.clear()
 				chased.clear()
 			for p: AnimatedSprite3D in main.players:
@@ -391,6 +398,10 @@ func _check_scene() -> void:
 	_expect(not shots.is_empty() or serves > 10, "serves were measured: %d" % serves)
 	_expect(not shots.is_empty() or setters > 10 and chases > 5 and bounces > 10,
 			"setter, chase and bounce were measured: %d %d %d" % [setters, chases, bounces])
+	for team in 2:
+		for what in ["received", "dug", "ran up"]:
+			_expect(not shots.is_empty() or approach.get("%s %d" % [what, team], 0) > 0,
+					"%s was measured for team %d: %s" % [what, team, approach])
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
 	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
@@ -614,6 +625,35 @@ func _check_touch(main: Node, now: Dictionary, before: Dictionary, still: Dictio
 		_expect(still.get(p, 0) >= 12, "%s: toucher waits 0.2 s, waited %d frames %s" % [now.action, still.get(p, 0), now])
 	if now.action in ["serve", "set", "attack", "block"]:
 		_expect(p.position.y > 0.3, "%s: toucher is in the air" % now.action)
+
+
+# Front-row spikers wait off the net for a serve, are back off it again when the set starts, and the
+# chosen one runs in before jumping.
+func _check_approach(main: Node, now: Dictionary, before: Dictionary, seen: Dictionary) -> void:
+	var team: int = 1 - now.team if now.action == "serve" else now.team
+	var lineup: Array = main.playing.lineup[team]
+	var front: Array = [lineup[1], lineup[2]].filter(func(id): return id != Rules.SETTER)
+	if now.action in ["serve", "set"]:
+		for id in front:
+			var p: AnimatedSprite3D = main._player(team, id)
+			if now.action == "serve" or id != now.player:  # an emergency setter is under the ball
+				_expect(absf(p.position.z) >= 3.0 and p.position.y == 0,
+						"%s: spiker %d is off the net: %s after %s" % [now.action, id, p.position, before])
+	if now.action == "serve":
+		seen["received %d" % team] = seen.get("received %d" % team, 0) + 1
+	elif now.action == "set":
+		if before.action == "receive" and seen.get("attacked", false):
+			seen["dug %d" % team] = seen.get("dug %d" % team, 0) + 1
+		seen["z"] = front.map(func(id): return absf(main._player(team, id).position.z))
+		seen["ids"] = front
+	elif now.action == "attack" and now.player in seen.ids:
+		var p: AnimatedSprite3D = main._player(team, now.player)
+		var ran: float = seen.z[seen.ids.find(now.player)] - absf(p.position.z)
+		_expect(ran >= 1.5, "the attacker runs up: %.2f m" % ran)
+		seen["ran up %d" % team] = seen.get("ran up %d" % team, 0) + 1
+	seen["attacked"] = now.action == "attack" or now.action == "block" or (seen.get("attacked", false) and now.action == "receive")
+	if now.action == "serve":
+		seen["attacked"] = false
 
 
 # [home points, away points, home sets, away sets]
