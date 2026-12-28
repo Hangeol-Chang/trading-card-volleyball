@@ -43,6 +43,11 @@ const SPIN_FPS := 16.0
 const DECIDE := 3.0    # real seconds to tap a card
 const DIM := 0.7       # how much the court darkens while the cards are out; players and ball stay lit
 const DIM_TIME := 0.15
+const SLIDE := 600.0   # pixels below their place the cards come from and leave to: off the screen
+const SLIDE_TIME := 0.2
+const RISE := 300.0    # pixels the tapped card goes up as it fades
+const RISE_TIME := 0.35
+const CLOCK := 150     # pixels across the countdown ring
 const DIAGRAM := Rect2(12, 130, 306, 204)  # on a card: the court from above, the far side at the top
 const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
 const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
@@ -75,7 +80,10 @@ var pass_label: Label  # how good the last pass was, clear of the cards
 var action := ""  # the touch whose ball is in the air; "held" and "toss" before a serve
 var touch := {}   # its event
 var cards: HBoxContainer  # the card buttons of the decision under way
-var clock: ProgressBar    # its time left
+var clock: Control        # the countdown ring above them
+var time_left := 0.0      # real seconds it shows
+var leaving := CanvasLayer.new()  # cards of a closed decision, on their way out
+var sliding: Tween        # the cards coming up
 var court: Array[MeshInstance3D] = []  # floor, lines and net: what darkens
 var dim := 0.0
 var dimming: Tween
@@ -258,7 +266,7 @@ func _decide(options: Array) -> int:
 	for i in options.size():
 		var button := Button.new()
 		button.text = options[i].label
-		button.custom_minimum_size = Vector2(330, 170)  # low enough to leave the server in sight
+		button.custom_minimum_size = Vector2(330, 170)  # _add_diagram makes it taller
 		button.add_theme_font_size_override("font_size", 44)
 		_style_card(button)
 		match asked:
@@ -275,18 +283,59 @@ func _decide(options: Array) -> int:
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
+	_slide_in()
 	_dim_to(DIM)
-	var left := DECIDE
-	while choice < 0 and left > 0:
-		clock.value = left
+	time_left = DECIDE
+	while choice < 0 and time_left > 0:
+		clock.queue_redraw()
 		await get_tree().process_frame
-		left -= get_process_delta_time() / Engine.time_scale
+		time_left -= get_process_delta_time() / Engine.time_scale
+	_send_off()
 	cards.get_parent().visible = false
 	_dim_to(0.0)
-	for button in cards.get_children():
-		cards.remove_child(button)
-		button.queue_free()
 	return choice
+
+
+func _slide_in() -> void:
+	if sliding:
+		sliding.kill()
+	var layer: CanvasLayer = cards.get_parent().get_parent()
+	layer.offset.y = SLIDE
+	sliding = create_tween()
+	sliding.tween_property(layer, "offset:y", 0.0, SLIDE_TIME).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+
+
+# The tapped card goes up and fades, the others drop back below the screen. They move to "leaving"
+# first: the next decision can open before they are gone.
+func _send_off() -> void:
+	var shift: Vector2 = cards.get_parent().get_parent().offset
+	var buttons := cards.get_children()
+	var places := buttons.map(func(b): return b.global_position + shift)  # before the row closes up
+	for i in buttons.size():
+		var button: Button = buttons[i]
+		cards.remove_child(button)
+		leaving.add_child(button)
+		button.position = places[i]
+		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var tween := button.create_tween().set_parallel()
+		if i == choice:
+			button.add_theme_stylebox_override("normal", button.get_theme_stylebox("pressed"))  # stays lit
+			tween.tween_property(button, "position:y", places[i].y - RISE, RISE_TIME).set_ease(Tween.EASE_OUT)
+			tween.tween_property(button, "modulate:a", 0.0, RISE_TIME).set_ease(Tween.EASE_IN)
+		else:
+			tween.tween_property(button, "position:y", places[i].y + SLIDE, SLIDE_TIME).set_ease(Tween.EASE_IN)
+		tween.chain().tween_callback(button.queue_free)
+
+
+# a ring that empties clockwise around the seconds left
+func _draw_clock() -> void:
+	var centre := clock.size / 2
+	var radius := CLOCK / 2.0 - 10
+	clock.draw_circle(centre, CLOCK / 2.0, INK)
+	clock.draw_arc(centre, radius, -PI / 2, -PI / 2 + TAU * clampf(time_left / DECIDE, 0, 1), 64,
+			Color("ff7a1a"), 14, true)
+	clock.draw_string(clock.get_theme_default_font(), Vector2(0, centre.y + 27), str(ceili(time_left)),
+			HORIZONTAL_ALIGNMENT_CENTER, clock.size.x, 76, Color.WHITE)
 
 
 # The set's arrow on a card, [setter, attacker] in the card's pixels.
@@ -721,15 +770,15 @@ func _build_cards() -> void:
 	column.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	column.visible = false
 	layer.add_child(column)
-	clock = ProgressBar.new()
-	clock.max_value = DECIDE
-	clock.step = 0
-	clock.show_percentage = false
-	clock.custom_minimum_size.y = 24
+	clock = Control.new()
+	clock.custom_minimum_size = Vector2(CLOCK, CLOCK)
+	clock.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	clock.draw.connect(_draw_clock)
 	column.add_child(clock)
 	cards = HBoxContainer.new()
 	cards.alignment = BoxContainer.ALIGNMENT_CENTER
 	column.add_child(cards)
+	add_child(leaving)
 
 
 func _build_label(preset: Control.LayoutPreset, grow: Control.GrowDirection) -> Label:

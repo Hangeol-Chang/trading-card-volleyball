@@ -529,10 +529,18 @@ func _check_taps() -> void:
 	var first := 0
 	var open := 0.0  # seconds the panel has been up
 	var frames := 0
+	var gone := {}  # the card just tapped: where it was, and when
 	while not " WINS " in main.note_label.text and frames < 2000000:
 		await process_frame
 		frames += 1
 		var panel: Control = main.cards.get_parent()
+		if gone and frames == gone.frame + 8:
+			var card: Button = gone.card
+			_expect(card.get_parent() == main.leaving and card.position.y < gone.y - 50 and card.modulate.a < 1.0,
+					"the tapped card goes up and fades: %s from %s" % [card.position.y, gone.y])
+			_expect(main.leaving.get_children().all(func(c): return c == card or c.position.y > gone.y + 50),
+					"the other cards go down")
+			gone = {}
 		if not panel.visible:
 			waited = 0
 			continue
@@ -554,6 +562,7 @@ func _check_taps() -> void:
 				_expect(main.action == "set", "attack cards show while the set is in the air: " + main.action)
 		if asked % 2 == 1 and waited == 20:  # tap every other decision, leave the rest to the clock
 			var button: Button = main.cards.get_child(count - 1)
+			gone = {"card": button, "y": button.global_position.y, "frame": frames}
 			button.pressed.emit()
 		if waited == 19:
 			_expect(_lit(main) < 0.5, "the court is dark while the cards are out: %f" % _lit(main))
@@ -569,6 +578,7 @@ func _check_taps() -> void:
 	_expect(lines.size() == applied.size(), "one log line per decision: %d, %d" % [lines.size(), applied.size()])
 	_expect(lines[0].ends_with("player") or lines[0].ends_with("auto"), "a log line says who chose")
 	DirAccess.remove_absolute(main.log_path)
+	_expect(main.leaving.get_child_count() == 0, "old cards are freed")
 	_expect(is_equal_approx(_lit(main), 1.0), "the court lights up again: %f" % _lit(main))
 	main.queue_free()
 	cards_checked = true
