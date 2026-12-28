@@ -75,6 +75,15 @@ const SCALE := {"control": [55, 45], "spike_reach": [320, 30], "block_reach": [3
 const SWING := 0.2  # how much a stat that counts in full moves its odds; less than a right prediction does
 const TIRED_AFTER := 16  # touches into a rally when stamina counts in full
 
+# the 3 serve and 3 attack cards each player starts with, in ROLES order. The libero hits neither.
+const HANDS := [
+	{"serve": ["float", "jump_float", "short"], "attack": ["feint", "seam", "straight"]},
+	{"serve": ["safe", "float", "sky"], "attack": ["feint", "long", "roll"]},
+	{"serve": ["safe", "side_spin", "jump_float"], "attack": ["straight", "roll", "cut"]},
+	{"serve": ["power", "side_spin", "jump_float"], "attack": ["cross", "straight", "blockout"]},
+	{},
+]
+
 # a card of the player's team was applied; "by_player" is false for the game's own pick
 signal decided(kind: String, card: String, by_player: bool)
 
@@ -84,6 +93,7 @@ signal decided(kind: String, card: String, by_player: bool)
 var chooser := Callable()
 var rng := RandomNumberGenerator.new()
 var stats := [STATS.duplicate(true), STATS.duplicate(true)]  # per team, per player
+var hands := [HANDS.duplicate(true), HANDS.duplicate(true)]  # per team, per player: the equipped cards
 var libero := [true, true]
 var rotation := [[0, 1, 2, 3], [0, 1, 2, 3]]  # players at positions 1..4
 var points := [0, 0]
@@ -160,7 +170,7 @@ func _simulate(rally: Dictionary) -> void:
 	var other := 1 - team
 	var from := court(team, 2.5, 9.8, 2.8)
 	var server_id: int = rally.lineup[team][0]
-	var serves := _three(SERVE_ODDS.keys()).map(func(id): return {"id": id, "label": SERVE_LABELS[id] + "\nSERVE"})
+	var serves: Array = hands[team][server_id].serve.map(func(id): return {"id": id, "label": SERVE_LABELS[id] + "\nSERVE"})
 	var serve_card: Dictionary = await _decide(rally, team, "serve", serves,
 			{"team": team, "player": server_id, "action": "serve", "at": from})
 	var serve: String = _roll(serve_odds(serve_card.id, stats[team][server_id]))
@@ -219,7 +229,8 @@ func _simulate(rally: Dictionary) -> void:
 		var blockers := front.slice(0, block.count)
 		var swing := {"team": team, "player": attacker, "action": "attack", "at": hit,
 				"blockers": blockers, "block_x": block_x}
-		var card: Dictionary = await _decide(rally, team, "attack", _attack_cards(chosen.id), swing)
+		var card: Dictionary = await _decide(rally, team, "attack",
+				attack_cards(hands[team][attacker].attack, chosen.id), swing)
 		var defence: Dictionary = await _decide(rally, other, "dig",
 				_three(DEFENCES.keys()).map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
 						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing)
@@ -389,9 +400,10 @@ func _three(from: Array) -> Array:
 	return ids
 
 
-# three of the attacks that fit the set: a quick is too fast to turn cross or cut
-func _attack_cards(set_kind: String) -> Array:
-	var ids := _three(ATTACK_ODDS.keys().filter(func(id): return set_kind != "quick" or id not in ["cross", "cut"]))
+# the equipped attacks that fit the set: a quick is too fast to turn cross or cut. A hand of 3 different
+# cards always has one that fits.
+static func attack_cards(hand: Array, set_kind: String) -> Array:
+	var ids := hand.filter(func(id): return set_kind != "quick" or id not in ["cross", "cut"])
 	return ids.map(func(id): return {"id": id, "label": ATTACK_LABELS[id]})
 
 

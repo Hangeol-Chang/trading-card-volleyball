@@ -28,6 +28,7 @@ func _run() -> void:
 	await _check_matches()
 	_check_cards()
 	await _check_stats()
+	await _check_hands()
 	await _check_taps()
 	await _check_occlusion()
 	await _check_scene()
@@ -575,6 +576,46 @@ func _check_stats() -> void:
 				count += int(rally.winner == 0 and rally.reason in ["Attack landed", "Serve ace"])
 		kills.append(count)
 	_expect(kills[0] > kills[1], "power wins points: %s" % [kills])
+
+
+# a player is offered only their own equipped cards that fit the set
+func _check_hands() -> void:
+	var fresh := Rules.new()
+	for team in 2:
+		for id in Rules.ROLES.size():
+			var hand: Dictionary = fresh.hands[team][id]
+			if id == Rules.LIBERO:
+				_expect(hand.is_empty(), "the libero equips nothing")
+				continue
+			for kind: Array in [["serve", Rules.SERVE_ODDS], ["attack", Rules.ATTACK_ODDS]]:
+				var ids: Array = hand[kind[0]]
+				_expect(ids.size() == 3 and ids.all(func(c): return c in kind[1] and ids.count(c) == 1),
+						"3 different %s cards: %s" % [kind[0], ids])
+	var changed := {"serve": ["sky", "short", "power"], "attack": ["cross", "cut", "long"]}  # one player's, per team
+	var offered := {}  # kind -> the card ids offered to the changed near player
+	var quick := [false]  # a quick left that player a single card
+	for n in 200:
+		var g := Rules.new()
+		g.rng.seed = n
+		g.hands[0][3] = changed
+		g.chooser = func(kind, cards, pending, _rally, _fallback):
+			if kind in ["serve", "attack"]:
+				var hand: Array = g.hands[0][pending.player][kind]
+				var ids: Array = cards.map(func(c): return c.id)
+				_expect(ids.all(func(c): return c in hand), "only equipped cards: %s of %s" % [ids, hand])
+				_expect(kind == "attack" or ids == hand, "every equipped serve: %s" % [ids])
+				if pending.player == 3:
+					offered.get_or_add(kind, {}).merge({",".join(ids): true})
+			return -1
+		while g.winner < 0:
+			for e: Dictionary in (await g.play_rally()).events:
+				if e.team == 0 and e.action in ["serve", "attack"]:
+					_expect(e.card in g.hands[0][e.player][e.action], "the applied card is equipped: %s" % [e])
+					quick[0] = quick[0] or (e.player == 3 and e.card == "long")
+	_expect(offered.serve.keys() == ["sky,short,power"], "the changed serves are offered: %s" % [offered.serve])
+	_expect(offered.attack.has("cross,cut,long"), "the changed attacks are offered: %s" % [offered.attack])
+	_expect(Rules.attack_cards(["cross", "cut", "long"], "quick").map(func(c): return c.id) == ["long"],
+			"one card fits a quick")
 
 
 # every stat that changes results at "value", or average for -1
