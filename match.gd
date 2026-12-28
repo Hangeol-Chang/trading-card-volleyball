@@ -55,6 +55,26 @@ const DEFENCES := {"cross": ["cross", "cut"], "straight": ["straight"], "feint":
 		"deep": ["long", "seam"]}
 const LANES := {"left": -2.5, "middle": 0.0, "right": 2.5}  # block directions, court x as on screen
 
+# fixed values of each player in ROLES order, the same for both teams: height and reaches in cm, weight
+# in kg, the rest 0..100. Height and weight change no result.
+const STATS := [
+	{"height": 195, "weight": 88, "control": 45, "spike_reach": 335, "block_reach": 325, "agility": 45,
+			"power": 60, "balance": 45, "stamina": 50},
+	{"height": 183, "weight": 75, "control": 85, "spike_reach": 315, "block_reach": 300, "agility": 65,
+			"power": 40, "balance": 65, "stamina": 60},
+	{"height": 198, "weight": 92, "control": 40, "spike_reach": 340, "block_reach": 330, "agility": 40,
+			"power": 65, "balance": 40, "stamina": 45},
+	{"height": 190, "weight": 82, "control": 55, "spike_reach": 330, "block_reach": 315, "agility": 55,
+			"power": 75, "balance": 55, "stamina": 65},
+	{"height": 175, "weight": 68, "control": 80, "spike_reach": 290, "block_reach": 280, "agility": 85,
+			"power": 30, "balance": 80, "stamina": 70},
+]
+# [average, distance from it that counts in full] of the stats that change results
+const SCALE := {"control": [55, 45], "spike_reach": [320, 30], "block_reach": [310, 30], "agility": [55, 45],
+		"power": [55, 45], "balance": [55, 45], "stamina": [55, 45]}
+const SWING := 0.2  # how much a stat that counts in full moves its odds; less than a right prediction does
+const TIRED_AFTER := 16  # touches into a rally when stamina counts in full
+
 # a card of the player's team was applied; "by_player" is false for the game's own pick
 signal decided(kind: String, card: String, by_player: bool)
 
@@ -63,6 +83,7 @@ signal decided(kind: String, card: String, by_player: bool)
 # "pending" is the touch the decision leads up to. Only the near team asks.
 var chooser := Callable()
 var rng := RandomNumberGenerator.new()
+var stats := [STATS.duplicate(true), STATS.duplicate(true)]  # per team, per player
 var libero := [true, true]
 var rotation := [[0, 1, 2, 3], [0, 1, 2, 3]]  # players at positions 1..4
 var points := [0, 0]
@@ -142,7 +163,7 @@ func _simulate(rally: Dictionary) -> void:
 	var serves := _three(SERVE_ODDS.keys()).map(func(id): return {"id": id, "label": SERVE_LABELS[id] + "\nSERVE"})
 	var serve_card: Dictionary = await _decide(rally, team, "serve", serves,
 			{"team": team, "player": server_id, "action": "serve", "at": from})
-	var serve: String = _roll(SERVE_ODDS[serve_card.id])
+	var serve: String = _roll(serve_odds(serve_card.id, stats[team][server_id]))
 	var to: Vector3
 	match serve:
 		"net":
@@ -174,7 +195,8 @@ func _simulate(rally: Dictionary) -> void:
 		var setter := SETTER
 		if receiver == SETTER:
 			setter = _pick(lineup.filter(func(p): return p != SETTER and p != LIBERO))
-		var passed := "rough" if rng.randf() < ROUGH[incoming] else "A"
+		var chance := rough_chance(incoming, stats[team][receiver], rally.events.size())
+		var passed := "rough" if rng.randf() < chance else "A"
 		var pass_to := court(team, rng.randf_range(0.0, 1.5), rng.randf_range(0.8, 1.5), 2.3)
 		if passed == "rough":
 			pass_to = court(team, rng.randf_range(-2.0, 2.0), rng.randf_range(2.0, 3.2), 2.3)
@@ -203,7 +225,10 @@ func _simulate(rally: Dictionary) -> void:
 						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing)
 		var spots: Dictionary = defence.spots
 
-		var attack: String = _roll(attack_odds(card.id, guessed, blockers.size(), card.id in DEFENCES[defence.id], block.style))
+		var odds := attack_odds(card.id, guessed, blockers.size(), card.id in DEFENCES[defence.id], block.style)
+		var attack: String = _roll(skill_odds(odds, stats[team][attacker], blockers.map(func(p): return stats[other][p]),
+				rally.lineup[other].filter(func(p): return p not in blockers).map(func(p): return stats[other][p]),
+				rally.events.size()))
 		var right := hit.x * side(other)  # the attack's x as the defenders see it
 		var aim := _aim(card.id, right)
 		match attack:
@@ -235,7 +260,8 @@ func _simulate(rally: Dictionary) -> void:
 				receiver = _receiver(other, rally.lineup[other], to, REACH.attack, blockers, block_x, true, spots)
 			"blocked":
 				from = to
-				var result: String = _roll((BLOCKOUT_ODDS if card.id == "blockout" else BLOCK_ODDS)[block.style])
+				var result: String = _roll(block_odds((BLOCKOUT_ODDS if card.id == "blockout" else BLOCK_ODDS)[block.style],
+						stats[other][blockers[0]]))
 				match result:
 					"kill":
 						to = court(team, hit.x * side(team), rng.randf_range(0.8, 2.5), 0.1)
@@ -300,6 +326,51 @@ static func attack_odds(card: String, guessed: bool, blockers: int, read: bool, 
 		odds.dug *= 2.0
 		odds.kill *= 0.4
 	return odds
+
+
+# the factor a stat puts on odds: 1 for an average player
+static func skill(player: Dictionary, key: String) -> float:
+	return 1.0 + SWING * clampf(float(player[key] - SCALE[key][0]) / SCALE[key][1], -1.0, 1.0)
+
+
+# the factor on a player's mistakes late in a long rally
+static func fatigue(player: Dictionary, touches: int) -> float:
+	return 1.0 - (skill(player, "stamina") - 1.0) * minf(float(touches) / TIRED_AFTER, 1.0)
+
+
+static func serve_odds(card: String, server: Dictionary) -> Dictionary:
+	var odds: Dictionary = SERVE_ODDS[card].duplicate()
+	odds.ace *= skill(server, "power")
+	odds.net /= skill(server, "control")
+	odds.out /= skill(server, "control")
+	return odds
+
+
+static func rough_chance(incoming: String, passer: Dictionary, touches: int) -> float:
+	return ROUGH[incoming] * fatigue(passer, touches) / (skill(passer, "control") * skill(passer, "balance"))
+
+
+# "odds" from attack_odds, moved by the stats of the hitter, the blockers and the other defenders
+static func skill_odds(odds: Dictionary, hitter: Dictionary, blockers: Array, defenders: Array,
+		touches: int) -> Dictionary:
+	var moved := odds.duplicate()
+	var wall: float = blockers.map(func(p): return skill(p, "block_reach")).max()
+	var cover := 0.0
+	for p: Dictionary in defenders:
+		cover += skill(p, "agility") / defenders.size()
+	var errors := fatigue(hitter, touches) / skill(hitter, "control")
+	moved.net *= errors
+	moved.out *= errors
+	moved.blocked *= wall / skill(hitter, "spike_reach")
+	moved.dug *= cover
+	moved.kill *= skill(hitter, "power")
+	return moved
+
+
+static func block_odds(odds: Dictionary, blocker: Dictionary) -> Dictionary:
+	var moved := odds.duplicate()
+	moved.kill *= skill(blocker, "block_reach")
+	return moved
 
 
 func _block_cards() -> Array:

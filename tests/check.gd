@@ -27,6 +27,7 @@ func _run() -> void:
 	_check_kits()
 	await _check_matches()
 	_check_cards()
+	await _check_stats()
 	await _check_taps()
 	await _check_occlusion()
 	await _check_scene()
@@ -521,6 +522,74 @@ func _check_cards() -> void:
 	for what: String in ["ace", "net", "out"]:
 		_expect(Rules.SERVE_ODDS.power[what] > Rules.SERVE_ODDS.float[what]
 				and Rules.SERVE_ODDS.float[what] > Rules.SERVE_ODDS.safe[what], "a harder serve risks more: " + what)
+
+
+# every stat moves the results of its own action, and a right prediction outweighs any stat gap
+func _check_stats() -> void:
+	for team in 2:
+		for p: Dictionary in Rules.new().stats[team]:
+			_expect(p.size() == 9 and p.has_all(["height", "weight"] + Rules.SCALE.keys()), "nine stats: %s" % [p])
+	var high := _player_with(1000)
+	var low := _player_with(0)
+	var average := _player_with(-1)
+	for what: Array in [["control", "net", false], ["control", "out", false], ["power", "ace", true]]:
+		var up := _share(Rules.serve_odds("float", _with(what[0], high)), what[1])
+		var down := _share(Rules.serve_odds("float", _with(what[0], low)), what[1])
+		_expect(up > down if what[2] else up < down, "%s moves a serve's %s: %f %f" % [what[0], what[1], up, down])
+	for key: String in ["control", "balance", "stamina"]:
+		_expect(Rules.rough_chance("serve", _with(key, high), Rules.TIRED_AFTER)
+				< Rules.rough_chance("serve", _with(key, low), Rules.TIRED_AFTER), key + " keeps a pass clean")
+	_expect(Rules.rough_chance("serve", _with("stamina", low), 0) == Rules.ROUGH.serve, "nobody is tired at the start")
+	var odds := Rules.attack_odds("cross", true, 1, false)
+	var plain := Rules.skill_odds(odds, average, [average], [average], Rules.TIRED_AFTER)
+	for what: String in odds:
+		_expect(is_equal_approx(plain[what], odds[what]), "average players keep the card's odds: " + what)
+	# [stat, outcome, whose stat, up when high]
+	for what: Array in [["control", "net", 0, false], ["control", "out", 0, false], ["stamina", "out", 0, false],
+			["power", "kill", 0, true], ["spike_reach", "blocked", 0, false], ["block_reach", "blocked", 1, true],
+			["agility", "dug", 2, true]]:
+		var shares := []
+		for player: Dictionary in [_with(what[0], high), _with(what[0], low)]:
+			var who := [average, average, average]
+			who[what[2]] = player
+			shares.append(_share(Rules.skill_odds(odds, who[0], [who[1]], [who[2]], Rules.TIRED_AFTER), what[1]))
+		_expect(shares[0] > shares[1] if what[3] else shares[0] < shares[1], "%s moves %s: %s" % [what[0], what[1], shares])
+	for style: String in Rules.BLOCK_ODDS:
+		_expect(_share(Rules.block_odds(Rules.BLOCK_ODDS[style], _with("block_reach", high)), "kill")
+				> _share(Rules.block_odds(Rules.BLOCK_ODDS[style], _with("block_reach", low)), "kill"), "a tall block stuffs more")
+	for card: String in Rules.ATTACK_ODDS:  # the best hitter, read, kills less often than the worst, unread
+		for blockers in [1, 2]:
+			var read := Rules.skill_odds(Rules.attack_odds(card, true, blockers, true), high, [low], [low], 0)
+			var unread := Rules.skill_odds(Rules.attack_odds(card, true, blockers, false), low, [high], [high], 0)
+			_expect(_share(read, "kill") < _share(unread, "kill"), "%s: the prediction outweighs the stats" % card)
+	var kills := []  # over the same seeds, the near team's power shows in its results
+	for power: int in [100, 10]:
+		var count := 0
+		for n in 100:
+			var g := Rules.new()
+			g.rng.seed = n
+			for p: Dictionary in g.stats[0]:
+				p.power = power
+			while g.winner < 0:
+				var rally: Dictionary = await g.play_rally()
+				count += int(rally.winner == 0 and rally.reason in ["Attack landed", "Serve ace"])
+		kills.append(count)
+	_expect(kills[0] > kills[1], "power wins points: %s" % [kills])
+
+
+# every stat that changes results at "value", or average for -1
+func _player_with(value: int) -> Dictionary:
+	var player := {}
+	for key: String in Rules.SCALE:
+		player[key] = Rules.SCALE[key][0] if value < 0 else value
+	return player
+
+
+# an average player but for one stat
+func _with(key: String, from: Dictionary) -> Dictionary:
+	var player := _player_with(-1)
+	player[key] = from[key]
+	return player
 
 
 func _share(odds: Dictionary, what: String) -> float:
