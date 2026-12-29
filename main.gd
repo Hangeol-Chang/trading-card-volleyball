@@ -12,7 +12,8 @@ const SIDES: Array[String] = ["back", "front"]  # per team: the near team is see
 const ROWS: Array[String] = ["front", "back"]   # sheet row order
 const POSES: Array[String] = ["idle", "ready", "guard", "backswing"]  # sheet columns
 # frames of each motion; below the two rows of poses, a front and a back row per motion, one column per frame
-const MOTIONS := {"serve": 4, "spike": 4, "set": 4, "block": 3, "sidestep": 4, "pass": 3, "dive": 3, "getup": 3}
+const MOTIONS := {"serve": 4, "spike": 4, "set": 4, "block": 3, "sidestep": 4, "pass": 3, "dive": 3, "getup": 3,
+		"run": 4, "approach": 3}
 const FRAME := 48
 const PIVOT := Vector2(24, 44)  # feet, from long_rig.json
 const PIXEL_SIZE := 0.06        # 30 px mannequin is about 1.8 m
@@ -44,6 +45,11 @@ const DIVE_LEAD := 0.22  # seconds a dive starts before the ball arrives
 const RECOVER := 0.4     # extra seconds of the pass after a dive, to get up in
 const SIDESTEP_MIN := 0.5  # metres along the net from which a blocker side-steps
 const STEP_TIME := 0.1     # seconds a side-step frame shows
+const STRIDE_TIME := 0.1   # seconds a run frame shows
+const RUN_MIN := 0.1       # metres from which a move is run; a nudge shorter than that is not seen
+const TOSS_SHOW := 0.15    # seconds of the toss before the server's approach shows
+const LIFT_SHOW := 0.25    # seconds into a flight a passer holds the lift before running off
+const STANDS: Array[String] = ["idle", "ready", "guard"]  # still poses: what a run or an approach replaces
 const SERVE_HEIGHT := 3.3  # metres, where the ball is when the hand meets it
 const SETTING := Vector2(0.75, 1.45)  # the setter's spot: to the team's own right, from the net
 const BOUNCES := [Vector2(1.2, 0.6), Vector2(0.55, 0.4), Vector2(0.2, 0.25)]  # height, seconds
@@ -873,6 +879,24 @@ func _swing(p: AnimatedSprite3D, cues: Array, time: float) -> void:
 		p.flip_h = due[-1].size() > 3 and due[-1][3]  # the side view is drawn facing right
 
 
+# REQ-09, 10: the run cycle while a player is on the move, or the approach of one who then jumps to hit.
+# A server moves from the toss on and a passer may move off from the pass: the gait takes over from those frames.
+func _gait(p: AnimatedSprite3D, run: Vector2, time: float, far: bool, jumps: bool, rest: String) -> void:
+	var motion := p.animation.get_slice("_", 0)
+	var tossing := jumps and motion == "serve" and p.frame == 0
+	var lifted := motion == "pass" and p.frame == MOTIONS.pass - 1 and time >= LIFT_SHOW
+	var from := run.x + (TOSS_SHOW if jumps and action == "toss" else 0.0)
+	if far and p.position.y == 0 and time > from and time < run.x + run.y - 0.001 \
+			and (tossing or lifted or motion in STANDS or motion in ["run", "approach"]):
+		var gait := "approach" if jumps else "run"
+		p.animation = "%s_%s" % [gait, p.get_meta("side")]
+		p.frame = mini(int((time - from) / (run.x + run.y - from) * MOTIONS.approach), MOTIONS.approach - 1) if jumps \
+				else int((time - from) / STRIDE_TIME) % MOTIONS.run
+		p.flip_h = false
+	elif motion in ["run", "approach"] or lifted and far:  # arrived: not back to the lift
+		p.animation = rest
+
+
 # Sends the nearest standing player on the side the ball is falling toward after it: they dive, too late.
 func _chase(moves: Dictionary, swings: Dictionary, spot: Vector3, seconds: float) -> void:
 	var to := Vector3(spot.x, 0, spot.z)
@@ -896,11 +920,14 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 		toucher: AnimatedSprite3D = null, options := [], punch := 0.0, swings := {}) -> int:
 	var start := {}
 	var runs := {}
+	var rests := {}  # the pose each stands in when not running
 	for p in players:  # whoever dived gets up first
 		if p.visible and p.animation.begins_with("dive_"):
 			swings[p] = GET_UP.map(func(c): return c + [p.flip_h and c[1] != "idle"]) + swings.get(p, [])
 	for p in moves:
 		start[p] = p.position
+		var posed: bool = p.animation.get_slice("_", 0) in STANDS
+		rests[p] = p.animation if posed else "idle_" + p.get_meta("side")
 		runs[p] = _run_timing(p.position, moves[p], seconds, p == toucher)
 		var cues: Array = swings.get(p, [])
 		if cues.any(func(c): return c[1] == "getup"):  # no sliding while down
@@ -926,6 +953,10 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 			p.position = at
 		for p: AnimatedSprite3D in swings:
 			_swing(p, swings[p], t * seconds)
+		for p: AnimatedSprite3D in moves:  # after the cues: a run only replaces a still pose
+			var jumps: bool = p == toucher and swings.get(p, []).any(func(c): return c[1] in ["serve", "spike"])
+			var far := Vector2(moves[p].x - start[p].x, moves[p].z - start[p].z).length() >= RUN_MIN
+			_gait(p, runs[p], t * seconds, far, jumps, rests[p])
 		_place_shadows()
 		_hide_ball()
 		for i in ghosts.size():

@@ -224,6 +224,44 @@ func _down(p: AnimatedSprite3D) -> bool:
 	return p.animation.get_slice("_", 0) in ["dive", "getup"]
 
 
+# REQ-09, 10: run frames on the move and a standing pose when stopped; the approach frames, in order, before
+# the jump of a serve or spike. "gait" holds per player where they were, the frames seen and what was counted.
+func _check_gait(main: Node, p: AnimatedSprite3D, was: Vector3, gait: Dictionary) -> void:
+	var motion: String = p.animation.get_slice("_", 0)
+	var step := Vector2(p.position.x - was.x, p.position.z - was.z).length()
+	var idling: bool = step < STILL and motion in ["run", "approach"] and not main.burst.visible  # a hit freezes a run
+	gait.still[p] = gait.still.get(p, 0) + 1 if idling else 0
+	var standing := motion in ["idle", "ready", "guard"]
+	# over 0.7 m/s two frames running: the one frame a run arrives in may still show a move
+	gait.slid[p] = gait.slid.get(p, 0) + 1 if step > 0.012 and standing else 0
+	_expect(gait.slid[p] < 2, "no sliding: %s moved %.3f m in %s" % [p.animation, step, main.action])
+	if step > 0.012 and not standing:
+		if motion not in ["run", "approach", "sidestep", "dive"]:
+			gait.other[motion] = gait.other.get(motion, 0) + 1
+	if motion in ["run", "approach"]:
+		_expect(p.position.y == 0 and not p.flip_h, "%s on the floor, not mirrored: %s" % [motion, p.position])
+		_expect(gait.still[p] < 10, "a stopped player stands: %s" % p.animation)
+		var seen: Dictionary = gait.cycled if motion == "run" else gait.approach
+		var frames: Array = seen.get_or_add(p, [])
+		if frames.is_empty() or frames[-1] != p.frame:
+			frames.append(p.frame)
+		if motion == "run" and frames.size() == main.MOTIONS.run + 1:
+			gait.runs += 1
+	else:
+		gait.cycled.erase(p)
+
+
+# REQ-10: at the hit of a serve, or of a spike by a front-row player who ran in, the approach has played
+func _check_run_up(main: Node, gait: Dictionary) -> void:
+	var p: AnimatedSprite3D = main._player(main.touch.team, main.touch.player)
+	var front: bool = main.playing.lineup[main.touch.team].find(main.touch.player) in [1, 2]
+	var frames: Array = gait.approach.get(p, [])
+	if main.touch.action == "serve" or front:
+		_expect(frames == range(main.MOTIONS.approach), "%s: the approach before the jump: %s" % [main.touch.action, frames])
+		gait[main.touch.action] = gait.get(main.touch.action, 0) + 1
+	gait.approach.erase(p)
+
+
 # REQ-04: a side-step is on the floor and faces the way of travel
 func _check_sidestep(p: AnimatedSprite3D, stepped: Dictionary) -> void:
 	var moved: float = p.position.x - stepped.get(p, p.position.x)
@@ -257,12 +295,14 @@ func _check_block_cues(main: Node) -> void:
 func _check_swing(main: Node, p: AnimatedSprite3D, swings: Dictionary, done: Dictionary) -> void:
 	var motion: String = p.animation.get_slice("_", 0)
 	var run: Dictionary = swings.get(p, {})
+	if motion == "approach":
+		return  # within the serve's toss and backswing, see _check_gait
 	if run and run.motion != motion:
 		_expect(run.frames == range(main.MOTIONS[run.motion]), "%s frames play in order: %s" % [run.motion, run.frames])
 		done[run.motion] = done.get(run.motion, 0) + 1
 		swings.erase(p)
 		run = {}
-	if motion in main.MOTIONS and motion != "sidestep":  # a cycle, see _check_sidestep
+	if motion in main.MOTIONS and motion not in ["sidestep", "run"]:  # cycles, see _check_sidestep and _check_gait
 		if run.is_empty():
 			run = {"motion": motion, "frames": []}
 			swings[p] = run
@@ -416,6 +456,7 @@ func _check_scene() -> void:
 	var swung := {}      # motion -> whole runs seen
 	var stepped := {}    # player -> x last frame; "left" and "right" count side-step frames on the move
 	var bounces := 0
+	var gait := {"slid": {}, "still": {}, "cycled": {}, "approach": {}, "other": {}, "runs": 0}
 	var received := {}   # "pass", "dive", "miss" -> times seen
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -473,7 +514,7 @@ func _check_scene() -> void:
 			if current != "point":
 				_check_point(before, _board(main), 0 if "Point HOME" in main.note_label.text else 1)
 				_expect(main.players.all(func(p): return p.position.y == 0), "everyone lands before the point")
-				_expect(main.players.all(func(p): return not p.visible or p.animation.get_slice("_", 0) not in ["set", "block", "sidestep", "pass", "dive", "getup"]),
+				_expect(main.players.all(func(p): return not p.visible or p.animation.get_slice("_", 0) not in ["set", "block", "sidestep", "pass", "dive", "getup", "run", "approach"]),
 						"everyone stands after a set, a block or a dive")
 		elif action != "":
 			before = _board(main)
@@ -515,6 +556,8 @@ func _check_scene() -> void:
 		if action != current and shots.is_empty():
 			if action in ["serve", "set", "attack"]:
 				_check_contact(main)
+			if action in ["serve", "attack"]:
+				_check_run_up(main, gait)
 			if action == "receive":
 				_check_receive_contact(main, hit, received)
 			if current == "serve":
@@ -606,6 +649,7 @@ func _check_scene() -> void:
 							runs += 1
 							_expect(maxf(run[0], run[-1]) < 0.5 * run.max(), "a run speeds up and slows down: %s" % [run])
 						steps.erase(p)
+					_check_gait(main, p, last[p], gait)
 				last[p] = p.position
 				_check_swing(main, p, swings, swung)
 				_check_sidestep(p, stepped)
@@ -645,6 +689,10 @@ func _check_scene() -> void:
 	print("receives: ", received)
 	_expect(not shots.is_empty() or stepped.get("left", 0) > 0 and stepped.get("right", 0) > 0,
 			"side-steps both ways were measured: %d %d" % [stepped.get("left", 0), stepped.get("right", 0)])
+	_expect(not shots.is_empty() or gait.runs > 100 and gait.get("serve", 0) > 10 and gait.get("attack", 0) > 10,
+			"whole run cycles and approaches were measured: %s" % [[gait.runs, gait.get("serve"), gait.get("attack")]])
+	print("run cycles: ", gait.runs, ", approaches: ", [gait.get("serve", 0), gait.get("attack", 0)],
+			", frames moving in another motion: ", gait.other)
 	_check_block_cues(main)
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
 	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
