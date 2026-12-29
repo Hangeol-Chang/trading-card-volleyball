@@ -262,6 +262,7 @@ func _check_scene() -> void:
 	var approach := {}  # what _check_approach saw
 	var impact := {}    # the hard hit on screen
 	var impacts := {}   # action -> hard hits felt
+	var waves := []      # [strength, pixels across] of each hard hit
 	var bounces := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -279,18 +280,26 @@ func _check_scene() -> void:
 			if impact.is_empty():
 				impact = {"touch": main.touch, "ball": main.ball.position, "frames": 0, "still": 0, "shook": false}
 				impacts[main.touch.action] = impacts.get(main.touch.action, 0) + 1
+				waves.append([main.hit_strength(main.touch, main.game.stats[main.touch.team][main.touch.player]),
+						main.burst.get_global_transform().get_scale().x * main.burst.size.x])
+				impact.progress = 0.0
 				_expect(main.touch.action in ["serve", "attack", "block"] and main.hit_strength(main.touch,
 						main.game.stats[main.touch.team][main.touch.player]) >= main.HARD,
 						"feedback only on a hard serve, spike or block: %s" % [main.touch])
 				if not shots.is_empty() and "impact" not in seen:
 					seen["impact"] = true
 					await _shot(shots[0], "impact")
+			var progress: Variant = main.burst.material.get_shader_parameter("progress")
+			if progress != null and impact.frames > 0:
+				_expect(progress >= impact.progress, "the wave only spreads")
+				impact.progress = progress
 			impact.frames += 1
 			impact.still += int(main.ball.position == impact.ball)
 			impact.shook = impact.shook or view.h_offset != 0.0
 			_expect(not main.cards.get_parent().visible and main.leaving.get_child_count() == 0, "no cards during a hit")
 		elif impact:
 			if shots.is_empty():
+				_expect(impact.progress > 0.8, "the wave spreads and fades out: %s" % [impact])
 				_expect(impact.still >= 3 and impact.shook, "the action stops and the picture shakes: %s" % [impact])
 				_expect(impact.frames <= (main.SLOW_MAX + main.FREEZE * 2) * 60 + 3, "a hit is brief: %s" % [impact])
 			_expect(view.h_offset == 0.0 and view.v_offset == 0.0, "the picture comes back")
@@ -464,6 +473,10 @@ func _check_scene() -> void:
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
 	for action in ["serve", "receive", "set", "attack"]:
 		_expect(seen.has(action), "screen shows " + action)
+	waves.sort()
+	_expect(waves.size() > 1 and waves[0][1] < waves[-1][1], "a stronger hit sends a larger wave: %s" % [waves])
+	for i in range(1, waves.size()):
+		_expect(waves[i][1] >= waves[i - 1][1] - 0.01, "wave size follows strength")
 	_expect(not shots.is_empty() or impacts.get("serve", 0) > 0 and impacts.get("attack", 0) > 0,
 			"hard serves and spikes were felt: %s" % [impacts])
 	print("hard hits: ", impacts)

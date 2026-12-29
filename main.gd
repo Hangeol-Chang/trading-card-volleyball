@@ -79,6 +79,34 @@ const SLOW_TIME := 0.25  # real seconds of slow motion after it, never over SLOW
 const SLOW_MAX := 0.5
 const SLOW_SPEED := 0.3
 const SHAKE := 0.12      # metres the picture moves, dying out
+const WAVE_SIZE := 900.0 # pixels across the shockwave at strength 1
+# a thin ring, barely roughened by noise, with a soft falloff instead of an edge
+const WAVE_SHADER := """
+shader_type canvas_item;
+
+uniform float progress;
+
+float hash(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = smoothstep(0.0, 1.0, fract(p));
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+			mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float cloud = noise(p * 6.0) * 0.65 + noise(p * 14.0) * 0.35;
+	float left = 1.0 - progress;
+	float front = mix(0.05, 0.9, 1.0 - left * left * left);  // bursts out, then slows
+	float across = (length(p) + (cloud - 0.5) * 0.05 - front) / mix(0.022, 0.04, progress);
+	float alpha = exp(-across * across) * (0.8 + cloud * 0.4) * (1.0 - progress * progress);
+	COLOR = vec4(1.0, 1.0, 1.0, clamp(alpha, 0.0, 1.0) * (1.0 - smoothstep(0.92, 1.0, length(p))));
+}
+"""
 
 signal closed  # tapped after the match has ended
 
@@ -118,7 +146,7 @@ var held := Vector3.ZERO
 var contact := Vector3.ZERO  # where the server's hand meets the ball
 var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
 var over := false           # the result is up, a tap closes the match
-var burst: Control          # emphasis lines at a hard hit
+var burst: ColorRect        # soft shockwave at a hard hit
 
 
 func _ready() -> void:
@@ -702,10 +730,13 @@ func _impact(flight: Tween, strength: float, at: Vector3) -> void:
 	while leaving.get_child_count() > 0:  # a card that ran out its time is still rising: no cards over a hit
 		await get_tree().process_frame
 	var cam := get_viewport().get_camera_3d()
-	burst.position = cam.unproject_position(at)
+	burst.position = cam.unproject_position(at) - burst.pivot_offset
 	burst.scale = Vector2.ONE * strength
 	burst.visible = true
 	var slow := minf(SLOW_TIME * strength, SLOW_MAX)
+	var wave := create_tween().set_ignore_time_scale()
+	wave.tween_method(func(t: float): burst.material.set_shader_parameter("progress", t),
+			0.0, 1.0, FREEZE * strength + slow)
 	var shake := create_tween().set_ignore_time_scale()
 	shake.tween_method(func(t: float):
 		var reach := SHAKE * strength * (1 - t)
@@ -717,24 +748,25 @@ func _impact(flight: Tween, strength: float, at: Vector3) -> void:
 	await get_tree().create_timer(slow, true, false, true).timeout
 	flight.set_speed_scale(1.0)
 	burst.visible = false
+	wave.kill()
 	shake.kill()
 	cam.h_offset = 0.0
 	cam.v_offset = 0.0
 
 
-# lines flying out from the point of contact, dark edged to read on the court
+# a cloudy ring spreading from the point of contact, "progress" 0 to 1
 func _build_burst() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	burst = Control.new()
+	burst = ColorRect.new()
+	burst.size = Vector2(WAVE_SIZE, WAVE_SIZE)
+	burst.pivot_offset = burst.size / 2
 	burst.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	burst.visible = false
-	burst.draw.connect(func():
-		for i in 14:
-			var out := Vector2.from_angle(TAU * i / 14.0)
-			var tip := 150.0 if i % 2 else 110.0
-			burst.draw_line(out * 55, out * tip, INK, 16)
-			burst.draw_line(out * 58, out * (tip - 3), Color.WHITE, 8))
+	var shader := Shader.new()
+	shader.code = WAVE_SHADER
+	burst.material = ShaderMaterial.new()
+	burst.material.shader = shader
 	layer.add_child(burst)
 
 
