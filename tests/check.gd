@@ -27,14 +27,21 @@ class Spy extends Rules:
 		picks.append([at, team, kind, card, cards])
 		return card
 
+# a script error only aborts its function and the run goes on: note it, so that it fails
+class ScriptErrors extends Logger:
+	var seen := false
+
+	func _log_error(_function: String, _file: String, _line: int, _code: String, _rationale: String,
+			_editor_notify: bool, error_type: int, _backtraces: Array[ScriptBacktrace]) -> void:
+		seen = seen or error_type == ERROR_TYPE_SCRIPT
+
+
 var failed := false
-var scene_checked := false
-var occlusion_checked := false
-var cards_checked := false
-var app_checked := false
+var errors := ScriptErrors.new()
 
 
 func _initialize() -> void:
+	OS.add_logger(errors)
 	_run()
 
 
@@ -52,9 +59,7 @@ func _run() -> void:
 			skipped.append(group)
 		else:
 			await call("_check_" + group)
-	_expect((scene_checked or "scene" in skipped) and (occlusion_checked or "occlusion" in skipped)
-			and (cards_checked or "taps" in skipped) and (app_checked or "app" in skipped),
-			"scene checks ran to the end")  # a script error only aborts them
+	_expect(not errors.seen, "no script errors")
 	if skipped:
 		print("SKIPPED, not checked: ", ", ".join(skipped))
 	print("FAILED" if failed else "OK", " (%d groups skipped)" % skipped.size() if skipped else "")
@@ -287,6 +292,9 @@ func _check_scene() -> void:
 			_expect(main.touch.action in ["serve", "attack", "block"] and main.hit_strength(main.touch,
 					main.game.stats[main.touch.team][main.touch.player]) >= main.HARD,
 					"a trail only behind a hard hit: %s" % [main.touch])
+		# sped up for screenshots, the next impact can start with no frame between the two
+		if main.burst.visible and impact and not is_same(impact.touch, main.touch):
+			impact = {}
 		if main.burst.visible:
 			if impact.is_empty():
 				impact = {"touch": main.touch, "ball": main.ball.position, "frames": 0, "still": 0, "shook": false}
@@ -499,7 +507,6 @@ func _check_scene() -> void:
 			"final sets on the board")
 	if not shots.is_empty():
 		await _shot(shots[0], "match_end")
-	scene_checked = true
 
 
 # cards fit the situation, and a right guess pays
@@ -1058,6 +1065,10 @@ func _check_taps() -> void:
 		open += root.get_process_delta_time()
 		if waited == 1:
 			asked += 1
+			for card: Button in main.cards.get_children():
+				_expect(card.get_meta("kind") != "set" or Rules.ROLES.any(
+						func(r): return card.accessibility_name.ends_with(" " + r)),
+						"a set card says who hits: " + card.accessibility_name)
 			var kind: String = main.cards.get_child(0).get_meta("kind")
 			if kind == "receive":
 				_expect(count == 2 and main.action == "held", "two receive cards, before the toss: %d %s" % [count, main.action])
@@ -1090,7 +1101,6 @@ func _check_taps() -> void:
 	_expect(main.leaving.get_child_count() == 0, "old cards are freed")
 	_expect(is_equal_approx(_lit(main), 1.0), "the court lights up again: %f" % _lit(main))
 	main.queue_free()
-	cards_checked = true
 
 
 # brightness of the orange court floor, as a share of its own colour
@@ -1158,7 +1168,6 @@ func _check_occlusion() -> void:
 	_expect(moves[near] == near.position and moves[far] == far.position,
 			"a ball at a player's feet: that player stands, nobody else runs: %s" % [moves.values()])
 	main.queue_free()
-	occlusion_checked = true
 
 
 # the end of a serve flight: the receiving setter is at the net, the others have not left their spots
@@ -1317,7 +1326,6 @@ func _check_app() -> void:
 	await _check_placement_screen(app)
 	DirAccess.remove_absolute(SAVE)
 	DirAccess.remove_absolute("user://decisions_check.csv")
-	app_checked = true
 
 
 func _open_app() -> Node:
