@@ -268,15 +268,16 @@ func _simulate(rally: Dictionary) -> void:
 
 		var setting := {"team": team, "player": setter, "action": "set", "at": pass_to}
 		# the defence commits to a block before it sees the set
-		var likely := set_cards(lineup_now, setter, passed, null, decks[team].set)  # not the sets offered
-		var lanes := likely.map(func(s): return lane(side(team) * s.x))  # where they go
+		var likely := set_cards(lineup_now, setter, passed, null, decks[team].set, true)  # not the sets offered
+		var at_lane := func(l): return likely.filter(func(s): return lane(side(team) * s.x) == l)  # where they go
 		var block: Dictionary = await _decide(rally, other, "block", _block_cards(decks[other].block), setting, func(c):
 				var o: Dictionary = BLOCK_ODDS[c.style]
 				var stuff: float = (o.kill - o.out + o.touch * 0.5) * (1.5 if c.style == "soft" else 1.0)
-				return lanes.count(c.lane) * stuff * (1.5 if c.count == 2 else 1.0), func(c):
-					return likely.filter(func(s): return lane(side(team) * s.x) == c.lane).reduce(func(sum, s):
-						return sum + _times([s.id] + attack_cards(hands[team][s.attacker].attack, s.id).map(
-								func(a): return a.id)), 0))
+				return at_lane.call(c.lane).reduce(func(sum, s): return sum + s.share, 0.0) * stuff * (
+						1.5 if c.count == 2 else 1.0), func(c):
+					return at_lane.call(c.lane).reduce(func(sum, s):
+						return sum + s.share * _times([s.id] + attack_cards(hands[team][s.attacker].attack, s.id).map(
+								func(a): return a.id)), 0.0))
 		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup_now, setter, passed, rng, decks[team].set), setting,
 				func(c):
 					var ids := attack_cards(hands[team][c.attacker].attack, c.id)
@@ -415,8 +416,9 @@ static func _total(odds: Dictionary) -> float:
 # one card per player who may attack: not the one setting, not the libero
 # With "roll", an A pass may also turn a middle's quick into a slide and the left back's attack into a pipe.
 # Only sets in the "deck" are offered; if none of them fits, every player gets their usual one.
+# With "both", a player who may get either of two sets is listed once per set, with half a "share" each.
 static func set_cards(lineup: Array, setter: int, passed: String, roll: RandomNumberGenerator = null,
-		deck: Array = DECK_POOL.set) -> Array:
+		deck: Array = DECK_POOL.set, both := false) -> Array:
 	var cards := []
 	for spot in 4:
 		var p: int = lineup[spot]
@@ -431,11 +433,13 @@ static func set_cards(lineup: Array, setter: int, passed: String, roll: RandomNu
 		kinds = kinds.filter(func(k): return k in deck)
 		if kinds.is_empty():
 			continue
-		kind = kinds[0]
-		var x: float = {"quick": SPOTS[spot].x * 0.4, "slide": 3.2, "pipe": 0.0}.get(kind, SPOTS[spot].x)
-		cards.append({"id": kind, "attacker": p, "x": x,
-				"depth": {"quick": 0.6, "slide": 0.6, "open": 0.8, "back": 3.6, "pipe": 3.6}[kind],
-				"label": "%s\n%s" % [kind.to_upper(), ROLES[p]]})
+		if not both:
+			kinds = [kinds[0]]
+		for k: String in kinds:
+			var x: float = {"quick": SPOTS[spot].x * 0.4, "slide": 3.2, "pipe": 0.0}.get(k, SPOTS[spot].x)
+			cards.append({"id": k, "attacker": p, "x": x, "share": 1.0 / kinds.size(),
+					"depth": {"quick": 0.6, "slide": 0.6, "open": 0.8, "back": 3.6, "pipe": 3.6}[k],
+					"label": "%s\n%s" % [k.to_upper(), ROLES[p]]})
 	return cards if not cards.is_empty() else set_cards(lineup, setter, passed)
 
 

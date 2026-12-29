@@ -807,10 +807,11 @@ func _check_peeking() -> void:
 # hard answers the serve, set and attack the home team repeats more often than normal does, and a new
 # match starts without them
 func _check_habits() -> void:
-	var shares := {}  # per level: receive, dig, block against a set, block against an attack
+	var shares := {}  # per level: receive, dig, block against a set, block against an attack,
+	# dig against cut, block against a slide set, block against a pipe set
 	for level: String in ["normal", "hard"]:
-		var tally := [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]  # answered, chances
-		for repeated: Array in [["short", "back", "feint"], ["cross"], ["cut"]]:
+		var tally := [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]  # answered, chances
+		for repeated: Array in [["short", "back", "feint"], ["cross"], ["cut"], ["slide"], ["pipe"]]:
 			for n in 300:
 				var g := Spy.new()
 				g.level = level
@@ -839,6 +840,12 @@ func _check_habits() -> void:
 							tally[4][0] += int(pick[3].id == "cross")
 							tally[4][1] += 1
 						continue
+					if repeated == ["slide"] or repeated == ["pipe"]:
+						if pick[2] == "block" and g.picks[i + 1][3].id == repeated[0]:  # the set that followed
+							var slot := 5 if repeated == ["slide"] else 6
+							tally[slot][0] += int(pick[3].lane == Rules.lane(g.picks[i + 1][3].x))
+							tally[slot][1] += 1
+						continue
 					match pick[2]:
 						"receive":
 							at = 0 if at < 0 else -1
@@ -860,8 +867,8 @@ func _check_habits() -> void:
 						tally[at][0] += found
 						tally[at][1] += 1
 		shares[level] = tally.map(func(t): return float(t[0]) / t[1])
-	print("habit answered (receive, dig, block on set, block on attack, dig on cut): ", shares)
-	for i in 5:
+	print("habit answered (receive, dig, block on set, block on attack, dig on cut, block on slide, block on pipe): ", shares)
+	for i in 7:
 		_expect(shares.hard[i] > shares.normal[i] + 0.05, "hard answers habit %d: %s" % [i, shares])
 
 	var played := Rules.new()
