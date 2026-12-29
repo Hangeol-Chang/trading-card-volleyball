@@ -193,6 +193,7 @@ var asked := ""           # the kind of the decision under way
 var asked_at := Vector3.ZERO  # where the ball is played next, for the arrows on the cards
 var asked_lineup := []        # the player's team, for where its defenders start on a dig card
 var log_path := "user://decisions.csv"
+var matches_path := "user://matches.csv"  # one line per finished match
 var decisions := 0        # cards applied for the player's team, and how many the player tapped
 var tapped := 0
 var playing := {}         # the rally on screen
@@ -228,6 +229,8 @@ func _play() -> void:
 		_show_score(game.points, game.sets)  # before play_rally, which already scores
 		var rally: Dictionary = await game.play_rally()
 		await _show_rally(rally)
+	_append(matches_path, [Time.get_datetime_string_from_system(), NAMES[game.winner], "%d-%d" % game.sets],
+			"match record")
 	note_label.text = tr("%s WINS %d - %d\nYOUR PICKS %d / %d (%d%%)\nTAP TO CONTINUE") % [tr(NAMES[game.winner]),
 			game.sets[game.winner], game.sets[1 - game.winner], tapped, decisions,
 			roundi(100.0 * tapped / maxi(decisions, 1))]
@@ -243,14 +246,20 @@ func _unhandled_input(event: InputEvent) -> void:  # a touch arrives as a mouse 
 func _record(kind: String, card: String, by_player: bool) -> void:
 	decisions += 1
 	tapped += int(by_player)
-	var file := FileAccess.open(log_path, FileAccess.READ_WRITE)
+	_append(log_path, [Time.get_datetime_string_from_system(), kind, card, "player" if by_player else "auto"],
+			"decision log")
+
+
+# adds one line to a log; a log that cannot be written only warns
+func _append(path: String, line: Array, what: String) -> void:
+	var file := FileAccess.open(path, FileAccess.READ_WRITE)
 	if not file:
-		file = FileAccess.open(log_path, FileAccess.WRITE)
+		file = FileAccess.open(path, FileAccess.WRITE)
 	if not file:
-		push_warning("decision log: %s" % error_string(FileAccess.get_open_error()))
+		push_warning("%s: %s" % [what, error_string(FileAccess.get_open_error())])
 		return
 	file.seek_end()
-	file.store_csv_line([Time.get_datetime_string_from_system(), kind, card, "player" if by_player else "auto"])
+	file.store_csv_line(line)
 
 
 # the rules wait here for a card: play the rally up to the decision, then show the cards

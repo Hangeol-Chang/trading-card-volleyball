@@ -14,7 +14,7 @@ const MATCHES := 500
 const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
 const GROUPS := ["rules", "kits", "matches", "cards", "punch", "lineups", "decks", "stats", "levels", "picks",
-		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app", "languages", "sound"]
+		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app", "languages", "sound", "record"]
 const SLOW := ["matches", "decks", "stats", "levels", "picks", "peeking", "habits", "hands", "receive"]
 
 
@@ -465,6 +465,7 @@ func _check_scene() -> void:
 	var main: Node = load("res://main.tscn").instantiate()
 	main.seed_value = 1
 	main.log_path = "user://decisions_check.csv"
+	main.matches_path = "user://matches_check.csv"
 	root.add_child(main)
 	await process_frame
 	# screenshot name: [touch in the air ("point" = between rallies), seconds into it]
@@ -1293,6 +1294,7 @@ func _check_taps() -> void:
 	var main: Node = load("res://main.tscn").instantiate()
 	main.seed_value = 3
 	main.log_path = "user://decisions_check.csv"
+	main.matches_path = "user://matches_check.csv"
 	DirAccess.remove_absolute(main.log_path)
 	var applied := []  # [kind, card, by_player]
 	root.add_child(main)
@@ -1455,6 +1457,7 @@ func _check_framing() -> void:
 		var main: Node = load("res://main.tscn").instantiate()
 		main.seed_value = 1
 		main.log_path = "user://decisions_check.csv"
+		main.matches_path = "user://matches_check.csv"
 		root.add_child(main)
 		await process_frame
 		var cam := root.get_camera_3d()
@@ -1651,6 +1654,7 @@ func _check_app() -> void:
 		if n == 1:
 			break
 		court.log_path = "user://decisions_check.csv"
+		court.matches_path = "user://matches_check.csv"
 		Engine.time_scale = 20.0
 		var frames := 0
 		while not court.over and frames < 500000:
@@ -1705,6 +1709,7 @@ func _check_sound() -> void:
 	app.show_screen("match")
 	var court: Node = app.court
 	court.log_path = "user://decisions_check.csv"
+	court.matches_path = "user://matches_check.csv"
 	var sounds := []
 	var touches := []  # the sounds that the touches of the finished rallies call for
 	var taps := 0
@@ -1732,6 +1737,41 @@ func _check_sound() -> void:
 		_expect(name in hits, name + " is heard in a match")
 	app.queue_free()
 	await process_frame
+
+
+# two matches leave two lines; a record that cannot be written changes nothing else
+func _check_record() -> void:
+	var path := "user://matches_check.csv"
+	DirAccess.remove_absolute(path)
+	_save_language("ko")  # the record stays in English
+	var app: Node = await _open_app()
+	for to: String in [path, path, "user://no_such_folder/matches.csv"]:
+		app.show_screen("match")
+		var court: Node = app.court
+		court.log_path = "user://decisions_check.csv"
+		court.matches_path = to
+		Engine.time_scale = 20.0
+		var frames := 0
+		while not court.over and frames < 200000:
+			await process_frame
+			frames += 1
+		Engine.time_scale = 1.0
+		_expect(court.over, "the match ends, record at " + to)
+		if to == path:
+			var line: PackedStringArray = Array(FileAccess.get_file_as_string(path).strip_edges().split("\n"))[-1].split(",")
+			_expect(line.size() == 3 and line[0].length() == 19 and line[1] == ["HOME", "AWAY"][court.game.winner]
+					and line[2] == "%d-%d" % court.game.sets, "date and time, winner, set score: %s" % [line])
+		var tap := InputEventMouseButton.new()
+		tap.button_index = MOUSE_BUTTON_LEFT
+		court._unhandled_input(tap)
+		for i in 3:
+			await process_frame
+		_expect(app.screen == "lobby" and "MATCH START" in _buttons(app), "the result leads back to the lobby")
+	var lines := FileAccess.get_file_as_string(path).strip_edges().split("\n")
+	_expect(lines.size() == 2, "a line for each match: %d" % lines.size())
+	app.queue_free()
+	await process_frame
+	I18n.use("en")
 
 
 func _save_language(code: String) -> void:
@@ -1810,6 +1850,7 @@ func _check_languages() -> void:
 		app.show_screen("match")
 		var court: Node = app.court
 		court.log_path = "user://decisions_check.csv"
+		court.matches_path = "user://matches_check.csv"
 		Engine.time_scale = 20.0
 		var pointed := false
 		var frames := 0
