@@ -313,7 +313,7 @@ func _simulate(rally: Dictionary) -> void:
 						to = court(other, signf(right) * rng.randf_range(4.9, 5.6), rng.randf_range(1.0, 5.0), 0.1)
 					"touch":
 						to = court(other, rng.randf_range(-3.5, 3.5), rng.randf_range(3.0, 7.0), 0.8)
-				_touch(rally, other, blockers[0], "block", from, to)
+				_touch(rally, other, blockers[0], "block", from, to, {"style": block.style})
 				if result != "touch":
 					_end(rally, other if result == "kill" else team, "Blocked" if result == "kill" else "Block out")
 					return

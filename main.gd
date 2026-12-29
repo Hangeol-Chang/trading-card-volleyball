@@ -69,6 +69,16 @@ const BALL_BEFORE := 3
 # Billboards lean back toward the net, which then cuts through near-team players. They are drawn
 # this much closer to the camera and smaller by the same ratio (the parent node's scale): same picture, nearer depth.
 const NEAR_PULL := 0.85
+# how hard each serve, attack and block style hits, times the player's power against the average
+const PUNCH := {"power": 1.4, "side_spin": 1.15, "jump_float": 1.1, "float": 0.7, "sky": 0.6, "safe": 0.6, "short": 0.5,
+		"seam": 1.3, "straight": 1.25, "cross": 1.2, "blockout": 1.1, "cut": 1.0, "roll": 0.45, "long": 0.4, "feint": 0.35,
+		"kill": 1.2, "soft": 0.4}
+const HARD := 1.0        # the strength from which a hit is felt; the amounts below are per unit of strength
+const FREEZE := 0.06     # real seconds the action stops at the contact
+const SLOW_TIME := 0.25  # real seconds of slow motion after it, never over SLOW_MAX
+const SLOW_MAX := 0.5
+const SLOW_SPEED := 0.3
+const SHAKE := 0.12      # metres the picture moves, dying out
 
 signal closed  # tapped after the match has ended
 
@@ -108,6 +118,7 @@ var held := Vector3.ZERO
 var contact := Vector3.ZERO  # where the server's hand meets the ball
 var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
 var over := false           # the result is up, a tap closes the match
+var burst: Control          # emphasis lines at a hard hit
 
 
 func _ready() -> void:
@@ -115,6 +126,7 @@ func _ready() -> void:
 	_build_camera()
 	_build_players()
 	_build_ball()
+	_build_burst()  # under the text
 	score_label = _build_label(Control.PRESET_TOP_WIDE, Control.GROW_DIRECTION_END)
 	note_label = _build_label(Control.PRESET_BOTTOM_WIDE, Control.GROW_DIRECTION_BEGIN)
 	pass_label = _build_label(Control.PRESET_TOP_WIDE, Control.GROW_DIRECTION_END)
@@ -214,7 +226,7 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 		heading = Vector3(e.to.x - from.x, 0, e.to.z - from.z) / seconds * BOUNCE_KEEP
 		shown += 1
 		pick = await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), moves, toucher,
-				options if shown == events.size() else [])
+				options if shown == events.size() else [], hit_strength(e, game.stats[e.team][e.player]))
 	return pick
 
 
@@ -645,7 +657,7 @@ func _chase(moves: Dictionary, spot: Vector3, seconds: float) -> void:
 
 
 func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary,
-		toucher: AnimatedSprite3D = null, options := []) -> int:
+		toucher: AnimatedSprite3D = null, options := [], punch := 0.0) -> int:
 	var start := {}
 	var runs := {}
 	for p in moves:
@@ -668,6 +680,8 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
 	var pick := -1
+	if punch >= HARD:  # a hit's own flight never carries cards
+		await _impact(tween, punch, from)
 	if not options.is_empty():  # slow motion: the flight lasts as long as the time to decide
 		tween.set_speed_scale(seconds / DECIDE)
 		pick = await _decide(options)
@@ -675,6 +689,53 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 	if tween.is_running():
 		await tween.finished
 	return pick
+
+
+# How hard a touch hits; 0 for a receive or a set, which have no card and no block style.
+static func hit_strength(event: Dictionary, player: Dictionary) -> float:
+	return PUNCH.get(event.get("card", event.get("style", "")), 0.0) * player.power / Rules.SCALE.power[0]
+
+
+# The contact of a hard hit: lines around it, the picture shakes, the action stops and then crawls.
+func _impact(flight: Tween, strength: float, at: Vector3) -> void:
+	flight.pause()
+	while leaving.get_child_count() > 0:  # a card that ran out its time is still rising: no cards over a hit
+		await get_tree().process_frame
+	var cam := get_viewport().get_camera_3d()
+	burst.position = cam.unproject_position(at)
+	burst.scale = Vector2.ONE * strength
+	burst.visible = true
+	var slow := minf(SLOW_TIME * strength, SLOW_MAX)
+	var shake := create_tween().set_ignore_time_scale()
+	shake.tween_method(func(t: float):
+		var reach := SHAKE * strength * (1 - t)
+		cam.h_offset = sin(t * 47) * reach
+		cam.v_offset = sin(t * 61) * reach, 0.0, 1.0, FREEZE * strength + slow)
+	await get_tree().create_timer(FREEZE * strength, true, false, true).timeout
+	flight.set_speed_scale(SLOW_SPEED)
+	flight.play()
+	await get_tree().create_timer(slow, true, false, true).timeout
+	flight.set_speed_scale(1.0)
+	burst.visible = false
+	shake.kill()
+	cam.h_offset = 0.0
+	cam.v_offset = 0.0
+
+
+# lines flying out from the point of contact, dark edged to read on the court
+func _build_burst() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	burst = Control.new()
+	burst.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	burst.visible = false
+	burst.draw.connect(func():
+		for i in 14:
+			var out := Vector2.from_angle(TAU * i / 14.0)
+			var tip := 150.0 if i % 2 else 110.0
+			burst.draw_line(out * 55, out * tip, INK, 16)
+			burst.draw_line(out * 58, out * (tip - 3), Color.WHITE, 8))
+	layer.add_child(burst)
 
 
 # When a run starts and how long it lasts, in seconds of a flight. Players land before they run and

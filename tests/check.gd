@@ -30,6 +30,7 @@ func _run() -> void:
 	_check_kits()
 	await _check_matches()
 	_check_cards()
+	_check_punch()
 	await _check_lineups()
 	await _check_decks()
 	await _check_stats()
@@ -242,6 +243,8 @@ func _check_scene() -> void:
 	var setters := 0
 	var chases := 0
 	var approach := {}  # what _check_approach saw
+	var impact := {}    # the hard hit on screen
+	var impacts := {}   # action -> hard hits felt
 	var bounces := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -254,6 +257,27 @@ func _check_scene() -> void:
 				await process_frame
 			seen["cards"] = true
 			await _shot(shots[0], "cards_%d" % seen.size())
+		var view: Camera3D = main.get_viewport().get_camera_3d()
+		if main.burst.visible:
+			if impact.is_empty():
+				impact = {"touch": main.touch, "ball": main.ball.position, "frames": 0, "still": 0, "shook": false}
+				impacts[main.touch.action] = impacts.get(main.touch.action, 0) + 1
+				_expect(main.touch.action in ["serve", "attack", "block"] and main.hit_strength(main.touch,
+						main.game.stats[main.touch.team][main.touch.player]) >= main.HARD,
+						"feedback only on a hard serve, spike or block: %s" % [main.touch])
+				if not shots.is_empty() and "impact" not in seen:
+					seen["impact"] = true
+					await _shot(shots[0], "impact")
+			impact.frames += 1
+			impact.still += int(main.ball.position == impact.ball)
+			impact.shook = impact.shook or view.h_offset != 0.0
+			_expect(not main.cards.get_parent().visible and main.leaving.get_child_count() == 0, "no cards during a hit")
+		elif impact:
+			if shots.is_empty():
+				_expect(impact.still >= 3 and impact.shook, "the action stops and the picture shakes: %s" % [impact])
+				_expect(impact.frames <= (main.SLOW_MAX + main.FREEZE * 2) * 60 + 3, "a hit is brief: %s" % [impact])
+			_expect(view.h_offset == 0.0 and view.v_offset == 0.0, "the picture comes back")
+			impact = {}
 		var action: String = main.action
 		if action == "" and "Point " in main.note_label.text:
 			action = "point"
@@ -423,6 +447,9 @@ func _check_scene() -> void:
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
 	for action in ["serve", "receive", "set", "attack"]:
 		_expect(seen.has(action), "screen shows " + action)
+	_expect(not shots.is_empty() or impacts.get("serve", 0) > 0 and impacts.get("attack", 0) > 0,
+			"hard serves and spikes were felt: %s" % [impacts])
+	print("hard hits: ", impacts)
 	_expect(reasons.size() > 1, "point reasons shown")
 	var g: RefCounted = main.game
 	_expect(g.winner >= 0 and main.score_label.text.ends_with("SETS  %d - %d" % [g.sets[0], g.sets[1]]),
@@ -549,6 +576,24 @@ func _check_cards() -> void:
 	for what: String in ["ace", "net", "out"]:
 		_expect(Rules.SERVE_ODDS.power[what] > Rules.SERVE_ODDS.float[what]
 				and Rules.SERVE_ODDS.float[what] > Rules.SERVE_ODDS.safe[what], "a harder serve risks more: " + what)
+
+
+# REQ-01, 02 and 07 of the hit feedback: who and what hits hard
+func _check_punch() -> void:
+	var main: GDScript = load("res://main.gd")
+	var weak := {"power": 40}
+	var strong := {"power": 75}
+	for event: Dictionary in [{"card": "power"}, {"card": "cross"}, {"style": "kill"}]:
+		_expect(main.hit_strength(event, strong) > main.hit_strength(event, weak), "more power hits harder: %s" % [event])
+		_expect(main.hit_strength(event, strong) >= main.HARD, "a strong player's %s is felt" % [event])
+	_expect(main.hit_strength({"card": "power"}, strong) > main.hit_strength({"card": "safe"}, strong)
+			and main.hit_strength({"card": "straight"}, strong) > main.hit_strength({"card": "feint"}, strong)
+			and main.hit_strength({"style": "kill"}, strong) > main.hit_strength({"style": "soft"}, strong),
+			"a stronger kind of hit hits harder")
+	for soft: Dictionary in [{"card": "safe"}, {"card": "feint"}, {"style": "soft"}, {"pass": "A"}, {"set": "quick"}]:
+		_expect(main.hit_strength(soft, strong) < main.HARD, "no feedback for %s" % [soft])
+	for card: String in Rules.SERVE_ODDS.keys() + Rules.ATTACK_ODDS.keys() + Rules.BLOCK_ODDS.keys():
+		_expect(main.PUNCH.has(card), "a strength for every hit: " + card)
 
 
 # every stat moves the results of its own action, and a right prediction outweighs any stat gap
