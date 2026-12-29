@@ -329,6 +329,8 @@ func _check_swing(main: Node, p: AnimatedSprite3D, swings: Dictionary, done: Dic
 func _check_matches() -> void:
 	var reasons := {}
 	var back_attacks := 0
+	var played := 0
+	var attacks_out := 0
 	for n in MATCHES:
 		var g := Rules.new()
 		g.rng.seed = n
@@ -341,6 +343,8 @@ func _check_matches() -> void:
 			rallies += 1
 			_check_rally(rally, rotation)
 			reasons[rally.reason] = true
+			played += 1
+			attacks_out += int(rally.reason == "Attack out")
 			for e in rally.events:
 				if e.action == "attack" and rally.lineup[e.team].find(e.player) in Rules.BACK_ROW:
 					back_attacks += 1
@@ -356,6 +360,8 @@ func _check_matches() -> void:
 		_expect(g.winner >= 0 and g.sets[g.winner] == 2, "match %d ends at two sets" % n)
 	_expect(reasons.size() == 8, "every way to end a rally happens: %s" % [reasons.keys()])
 	_expect(back_attacks > 0, "back-row attacks happen")
+	var rate := float(attacks_out) / played
+	_expect(rate >= 0.115 and rate <= 0.125, "attack out ends 12%% of rallies: %f" % rate)
 
 	var a := Rules.new()
 	var b := Rules.new()
@@ -399,6 +405,24 @@ func _check_rally(rally: Dictionary, rotation: Array) -> void:
 			_expect(e.at.z * Rules.side(e.team) >= 3.0, "back-row attack from behind 3 m")
 		if e.action == "receive":
 			_check_receiver(rally, events, i)
+		if e.action == "attack":
+			_check_direction(rally, events, i)
+
+
+# the ball goes the way of the attack card: a straight out ball on the hitter's side, a cross or cut out
+# ball on the other one, and diagonally into the net or the block. From the middle no way is wrong.
+func _check_direction(rally: Dictionary, events: Array, i: int) -> void:
+	var e: Dictionary = events[i]
+	if e.card not in ["straight", "cross", "cut"] or absf(e.at.x) < 0.5:
+		return
+	var cross: bool = e.card != "straight"
+	var last: bool = i == events.size() - 1
+	if last and rally.reason == "Attack out":
+		_expect(absf(e.to.x) > 4.5 or absf(e.to.z) > 9, "%s out is out of bounds: %s" % [e.card, e.to])
+		_expect((e.to.x * e.at.x < 0) == cross, "%s out goes its own way: %s -> %s" % [e.card, e.at, e.to])
+	elif cross and (last and rally.reason == "Attack into net" or not last and events[i + 1].action == "block"):
+		_expect((e.to.x - e.at.x) * e.at.x < 0 and absf(e.to.x - e.at.x) > 0.15,
+				"%s goes diagonally: %s -> %s" % [e.card, e.at, e.to])
 
 
 # The nearest non-setter plays a receive or a dig, counting from where the team stood when the
@@ -1093,7 +1117,7 @@ func _check_habits() -> void:
 	for level: String in ["normal", "hard"]:
 		var tally := [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]  # answered, chances
 		for repeated: Array in [["short", "back", "feint"], ["cross"], ["cut"], ["slide"], ["pipe"]]:
-			for n in 300:
+			for n in (1500 if repeated[0] in ["slide", "pipe"] else 300):
 				var g := Spy.new()
 				g.level = level
 				g.rng.seed = n
@@ -1150,7 +1174,8 @@ func _check_habits() -> void:
 		shares[level] = tally.map(func(t): return float(t[0]) / t[1])
 	print("habit answered (receive, dig, block on set, block on attack, dig on cut, block on slide, block on pipe): ", shares)
 	for i in 7:
-		_expect(shares.hard[i] > shares.normal[i] + 0.05, "hard answers habit %d: %s" % [i, shares])
+		# a slide or pipe is seldom set, so hard can lean only a little: a smaller gap over more matches
+		_expect(shares.hard[i] > shares.normal[i] + (0.02 if i >= 5 else 0.05), "hard answers habit %d: %s" % [i, shares])
 
 	var played := Rules.new()
 	played.level = "hard"

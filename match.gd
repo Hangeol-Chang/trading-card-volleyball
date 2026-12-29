@@ -5,6 +5,7 @@ extends RefCounted
 const ROLES: Array[String] = ["MB", "S", "MB", "OH", "L"]
 const SETTER := 1
 const LIBERO := 4
+const DIAGONAL := ["cross", "cut"]  # attacks across the court
 const BACK_ROW := [0, 3]  # rotation indices of positions 1 and 4; 1 and 2 are the front row
 const PULL_OFF := 3.2  # metres from the net a front-row spiker waits at, to run up from
 const TARGET := 5
@@ -32,15 +33,17 @@ const SERVE_ODDS := {
 const SERVE_LABELS := {"safe": "SAFE", "float": "FLOAT", "power": "POWER", "sky": "SKY",
 		"jump_float": "JUMP FLOAT", "side_spin": "SIDE SPIN", "short": "SHORT"}
 # "blocked" counts only against a block that guessed the attack's side, see attack_odds
+# "out" is set so that attack out ends about 12% of rallies. Higher control lowers it: tune again
+# when player stats can grow
 const ATTACK_ODDS := {
-	"cross": {"net": 0.05, "out": 0.10, "blocked": 0.25, "dug": 0.33, "kill": 0.30},
-	"straight": {"net": 0.05, "out": 0.10, "blocked": 0.28, "dug": 0.31, "kill": 0.30},
-	"feint": {"net": 0.02, "out": 0.02, "blocked": 0.07, "dug": 0.50, "kill": 0.30},
-	"long": {"net": 0.02, "out": 0.08, "blocked": 0.06, "dug": 0.55, "kill": 0.25},
-	"blockout": {"net": 0.06, "out": 0.22, "blocked": 0.45, "dug": 0.20, "kill": 0.14},
-	"cut": {"net": 0.12, "out": 0.14, "blocked": 0.15, "dug": 0.24, "kill": 0.35},
-	"roll": {"net": 0.02, "out": 0.04, "blocked": 0.10, "dug": 0.54, "kill": 0.30},
-	"seam": {"net": 0.05, "out": 0.12, "blocked": 0.35, "dug": 0.18, "kill": 0.30},
+	"cross": {"net": 0.05, "out": 0.068, "blocked": 0.25, "dug": 0.33, "kill": 0.30},
+	"straight": {"net": 0.05, "out": 0.068, "blocked": 0.28, "dug": 0.31, "kill": 0.30},
+	"feint": {"net": 0.02, "out": 0.014, "blocked": 0.07, "dug": 0.50, "kill": 0.30},
+	"long": {"net": 0.02, "out": 0.054, "blocked": 0.06, "dug": 0.55, "kill": 0.25},
+	"blockout": {"net": 0.06, "out": 0.150, "blocked": 0.45, "dug": 0.20, "kill": 0.14},
+	"cut": {"net": 0.12, "out": 0.095, "blocked": 0.15, "dug": 0.24, "kill": 0.35},
+	"roll": {"net": 0.02, "out": 0.027, "blocked": 0.10, "dug": 0.54, "kill": 0.30},
+	"seam": {"net": 0.05, "out": 0.082, "blocked": 0.35, "dug": 0.18, "kill": 0.30},
 }
 # by the block's style: hands over the net stuff or miss, soft hands touch more and keep it in play
 const BLOCK_ODDS := {
@@ -58,6 +61,7 @@ const ATTACK_LABELS := {"cross": "CROSS", "straight": "STRAIGHT", "feint": "FEIN
 # the attacks each defence expects
 const DEFENCES := {"cross": ["cross", "cut"], "straight": ["straight"], "feint": ["feint", "roll"],
 		"deep": ["long", "seam"]}
+const HAND := 0.54  # metres from a blocker's middle to a raised hand
 const LANES := {"left": -2.5, "middle": 0.0, "right": 2.5}  # block directions, court x as on screen
 
 # the away team's level: what it adds to each stat in SCALE, first placeholders to tune by play
@@ -314,13 +318,19 @@ func _simulate(rally: Dictionary) -> void:
 				rally.events.size()))
 		var right := hit.x * side(other)  # the attack's x as the defenders see it
 		var aim := _aim(card.id, right)
+		var diagonal: bool = card.id in DIAGONAL
+		var aim_x := aim.x * side(other)
 		match attack:
-			"net":
-				to = court(team, hit.x * side(team), 0.05, 1.6)
+			"net":  # a diagonal ball has come part of the way across when it meets the net
+				var at_net: float = (chosen.depth - 0.05) / (chosen.depth + aim.y)
+				to = court(team, (lerpf(hit.x, aim_x, at_net) if diagonal else hit.x) * side(team), 0.05, 1.6)
 			"out":
 				to = _out(other)
-			"blocked":
-				to = court(other, right, 0.15, 2.75)
+				if diagonal or card.id == "straight":  # out on the side the card aims at
+					var wide := absf(to.x) > 4.5
+					to.x = absf(to.x if wide else aim_x) * signf(aim_x)
+			"blocked":  # no further across than the blocker's inner hand
+				to = court(other, (move_toward(hit.x, aim_x, HAND) if diagonal else hit.x) * side(other), 0.15, 2.75)
 			"dug":
 				to = court(other, aim.x, aim.y, 0.8)
 			"kill":

@@ -862,7 +862,10 @@ func _meet(event: Dictionary) -> float:
 # spot. A blocker is up there from the end of the set's flight until the block's flight starts.
 func _on_block(event: Dictionary, blocker: AnimatedSprite3D) -> Vector3:
 	var cam := get_viewport().get_camera_3d()
-	var hand := blocker.position + cam.basis.x * (Rules.side(event.team) * BLOCK_HIT.x) + cam.basis.y * BLOCK_HIT.y
+	# the hand on the side a diagonal ball went to, else the right one
+	var across: float = event.at.x - blocker.position.x
+	var way := signf(across) if absf(across) > 0.1 else Rules.side(event.team)
+	var hand := blocker.position + cam.basis.x * (way * BLOCK_HIT.x) + cam.basis.y * BLOCK_HIT.y
 	return cam.position.lerp(hand, (cam.position.z - event.at.z) / (cam.position.z - hand.z))
 
 
