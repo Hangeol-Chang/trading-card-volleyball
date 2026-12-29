@@ -101,9 +101,9 @@ void fragment() {
 	vec2 p = UV * 2.0 - 1.0;
 	float cloud = noise(p * 6.0) * 0.65 + noise(p * 14.0) * 0.35;
 	float left = 1.0 - progress;
-	float front = mix(0.05, 0.9, 1.0 - left * left * left);  // bursts out, then slows
+	float front = mix(0.05, 0.6, 1.0 - left * left);  // spreads, slowing down
 	float across = (length(p) + (cloud - 0.5) * 0.05 - front) / mix(0.022, 0.04, progress);
-	float alpha = exp(-across * across) * (0.8 + cloud * 0.4) * (1.0 - progress * progress);
+	float alpha = exp(-across * across) * (0.8 + cloud * 0.4) * 0.6 * pow(left, 1.5);  // faint, gone early
 	COLOR = vec4(1.0, 1.0, 1.0, clamp(alpha, 0.0, 1.0) * (1.0 - smoothstep(0.92, 1.0, length(p))));
 }
 """
