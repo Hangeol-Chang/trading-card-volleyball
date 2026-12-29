@@ -15,9 +15,9 @@ class Spy extends Rules:
 	var picks := []  # [touches so far, team, kind, the card, the cards offered]
 
 	func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: Dictionary,
-			value: Callable) -> Dictionary:
+			value: Callable, answers := Callable()) -> Dictionary:
 		var at: int = rally.events.size()
-		var card: Dictionary = await super(rally, team, kind, cards, pending, value)
+		var card: Dictionary = await super(rally, team, kind, cards, pending, value, answers)
 		picks.append([at, team, kind, card, cards])
 		return card
 
@@ -50,6 +50,7 @@ func _run() -> void:
 	await _check_levels()
 	await _check_picks()
 	await _check_peeking()
+	await _check_habits()
 	await _check_hands()
 	await _check_receive()
 	await _check_taps()
@@ -803,6 +804,82 @@ func _check_peeking() -> void:
 	_expect(tried.size() == 6, "every home card is tried against the away pick: %s" % [tried.keys()])
 
 
+# hard answers the serve, set and attack the home team repeats more often than normal does, and a new
+# match starts without them
+func _check_habits() -> void:
+	var shares := {}  # per level: receive, dig, block against a set, block against an attack
+	for level: String in ["normal", "hard"]:
+		var tally := [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]  # answered, chances
+		for repeated: Array in [["short", "back", "feint"], ["cross"], ["cut"]]:
+			for n in 300:
+				var g := Spy.new()
+				g.level = level
+				g.rng.seed = n
+				for p in 4:
+					g.hands[0][p] = {"serve": ["safe", "float", "short"], "attack": ["straight", "cross", "feint"]}
+					if repeated == ["cross"] and p != 3:  # only the outside hitter has it
+						g.hands[0][p].attack = ["straight", "roll", "feint"]
+					if repeated == ["cut"]:
+						g.hands[0][p].attack = ["straight", "roll", "cut"]
+				g.chooser = func(_kind, cards, _pending, _rally, _fallback):
+					for i in cards.size():
+						if cards[i].id in repeated:
+							return i
+					return -1
+				while g.winner < 0:
+					await g.play_rally()
+				for i in g.picks.size():
+					var pick: Array = g.picks[i]
+					if pick[1] != 1:
+						continue
+					var found := -1
+					var at := 3 if repeated == ["cross"] else -1
+					if repeated == ["cut"]:
+						if pick[2] == "dig" and pick[4].any(func(c): return c.id == "cross"):
+							tally[4][0] += int(pick[3].id == "cross")
+							tally[4][1] += 1
+						continue
+					match pick[2]:
+						"receive":
+							at = 0 if at < 0 else -1
+							found = int(pick[3].id == "forward")
+						"dig":
+							at = 1 if at < 0 and pick[4].any(func(c): return c.id == "feint") else -1
+							found = int(pick[3].id == "feint")
+						"block":
+							var wanted: Array = g.picks[i + 1][4].filter(
+									func(c): return c.attacker == 3 if repeated == ["cross"] else c.id == "back")
+							if not wanted.is_empty():
+								at = 2 if at < 0 else 3
+								found = int(pick[3].lane == Rules.lane(wanted[0].x))
+							else:
+								at = -1
+						_:
+							at = -1
+					if at >= 0:
+						tally[at][0] += found
+						tally[at][1] += 1
+		shares[level] = tally.map(func(t): return float(t[0]) / t[1])
+	print("habit answered (receive, dig, block on set, block on attack, dig on cut): ", shares)
+	for i in 5:
+		_expect(shares.hard[i] > shares.normal[i] + 0.05, "hard answers habit %d: %s" % [i, shares])
+
+	var played := Rules.new()
+	played.level = "hard"
+	while played.winner < 0:
+		await played.play_rally()
+	_expect(not played.seen.is_empty(), "a match remembers the home picks")
+	var runs := []
+	for n in 2:  # the same seed, after another match
+		var g := Spy.new()
+		g.level = "hard"
+		g.rng.seed = 7
+		_expect(g.seen.is_empty(), "a new match has no record of earlier picks")
+		await g.play_rally()
+		runs.append(var_to_str(g.picks))
+	_expect(runs[0] == runs[1], "a new match picks like a fresh one")
+
+
 # a player is offered only their own equipped cards that fit the set
 func _check_hands() -> void:
 	var fresh := Rules.new()
@@ -1179,7 +1256,8 @@ func _check_app() -> void:
 	for n in 2:  # a whole match, the result, a tap, and a new match from 0-0
 		await _press(app, "MATCH START")
 		var court: Node = app.court
-		_expect(court.game.points == [0, 0] and court.game.sets == [0, 0], "a new match starts at 0-0")
+		_expect(court.game.points == [0, 0] and court.game.sets == [0, 0] and court.game.seen.is_empty(),
+				"a new match starts at 0-0 with no record of picks")
 		_expect(court.game.level == "hard" and court.game.stats[1][0].power == Rules.STATS[0].power + 10
 				and court.game.stats[0] == Rules.STATS, "the match uses the picked level")
 		if n == 1:
