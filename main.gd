@@ -48,17 +48,18 @@ const SLIDE_TIME := 0.2
 const RISE := 300.0    # pixels the tapped card goes up as it fades
 const RISE_TIME := 0.35
 const CLOCK := 150     # pixels across the countdown ring
-const BAND := Rect2(8, 8, 314, 48)          # on a card: the kind's name, on its colour
-const NAME_BOX := Rect2(12, 62, 306, 130)    # room for a two-line label
-const DIAGRAM := Rect2(12, 200, 306, 204)  # the court from above, the far side at the top
+const CARD := Vector2(330, 416)  # a card is drawn at this size and scaled to the width it is given
+const DIAGRAM := Rect2(12, 96, 306, 308)  # on a card: the court from above, the far side at the top
+const LETTERS := {"serve": "SV", "set": "S", "attack": "A", "block": "B", "dig": "D", "receive": "R"}
 const KIND_COLOURS := {"serve": Color("2e7d32"), "set": Color("1565c0"), "attack": Color("c62828"),
-		"block": Color("6a1b9a"), "dig": Color("8a5a00"), "receive": Color("00695c")}  # the frame and band of a card
+		"block": Color("6a1b9a"), "dig": Color("8a5a00"), "receive": Color("00695c")}  # the frame and badge of a card
 const NEAR_HALF := Vector2(0, 6)    # metres from the net at its top and bottom edge, negative beyond the net
 const BOTH_HALVES := Vector2(-9, 4.5)  # for an attack, which crosses the net
 const WHOLE_COURT := Vector2(-9, 11)  # for a serve, hit from behind the near end line
 const DIG_HALF := Vector2(0, 8.8)     # the near half, with room behind the back-row spots
 const DIG_STRETCH := 1.6              # dig arrows are longer than the move, to read on a phone
 const INK := Color("26232b")
+const CREAM := Color("f4f2ee")
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
 const NET_CLEARANCE := 2.6
 const STANDING := 1.8  # metres, an upright body
@@ -348,24 +349,7 @@ func _toss() -> void:
 func _decide(options: Array) -> int:
 	choice = -1
 	for i in options.size():
-		var button := Button.new()
-		button.text = options[i].label
-		button.custom_minimum_size = Vector2(330, DIAGRAM.end.y + 12)
-		button.add_theme_font_size_override("font_size", 44)
-		_style_card(button)
-		match asked:
-			"serve":
-				_add_diagram(button, WHOLE_COURT, _draw_serve.bind(button, options[i].id, serve_path(asked_at, options[i].id)))
-			"dig":
-				_add_diagram(button, DIG_HALF, _draw_dig.bind(button, dig_moves(asked_lineup, options[i])))
-			"set":
-				_add_diagram(button, NEAR_HALF, _draw_set.bind(button, set_arrow(asked_at, options[i])))
-			"attack":
-				_add_diagram(button, BOTH_HALVES, _draw_attack.bind(button, options[i].id, attack_path(asked_at, options[i].id)))
-			"block":
-				_add_diagram(button, NEAR_HALF, _draw_block.bind(button, options[i].style, block_marks(options[i])))
-			"receive":
-				_add_diagram(button, DIG_HALF, _draw_dig.bind(button, receive_moves(asked_lineup, options[i].id)))
+		var button := card_face(asked, options[i], asked_at, asked_lineup)
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
@@ -406,7 +390,8 @@ func _send_off() -> void:
 		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var tween := button.create_tween().set_parallel()
 		if i == applied:
-			button.add_theme_stylebox_override("normal", button.get_theme_stylebox("pressed"))  # stays lit
+			button.set_meta("lit", true)
+			button.queue_redraw()
 			tween.tween_property(button, "position:y", places[i].y - RISE, RISE_TIME).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
 			tween.tween_property(button, "modulate:a", 0.0, RISE_TIME).set_ease(Tween.EASE_IN)
 		else:
@@ -506,27 +491,114 @@ static func _on_diagram(x: float, from_net: float, span: Vector2) -> Vector2:
 	return DIAGRAM.position + Vector2((x + 4.5) / 9.0, (from_net - span.x) / (span.y - span.x)) * DIAGRAM.size
 
 
-# inside the frame: the kind band, the box the label sits in and the window with the play
-func _add_diagram(button: Button, span: Vector2, play: Callable) -> void:
-	var kind := asked  # the next decision can open while this card is still leaving
-	button.draw.connect(func():
-		button.draw_rect(BAND, KIND_COLOURS[kind])
-		button.draw_string(button.get_theme_default_font(), Vector2(BAND.position.x, BAND.end.y - 11), kind.to_upper(),
-				HORIZONTAL_ALIGNMENT_CENTER, BAND.size.x, 34, Color.WHITE)
-		button.draw_rect(NAME_BOX, INK, false, 4)  # outline only: the label is already drawn
-		button.draw_rect(DIAGRAM, Color("d98e4a"))
-		for from_net: float in [-3.0, 3.0, 9.0]:  # attack lines and the near end line
-			if from_net > span.x and from_net < span.y:
-				var line := _on_diagram(0, from_net, span).y
-				button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
-		button.draw_rect(DIAGRAM, Color.WHITE, false, 4)
-		button.draw_rect(DIAGRAM.grow(3), INK, false, 3)  # the window's border
-		var net := _on_diagram(0, 0, span).y
-		button.draw_line(Vector2(DIAGRAM.position.x, net), Vector2(DIAGRAM.end.x, net), INK, 10)
-		play.call())
+# The one card face, for the match and the menu screens. "card" holds the id and what its play is drawn
+# from: x and depth for a set, style, lane and count for a block, spots for a dig.
+static func card_face(kind: String, card: Dictionary, from: Vector3, lineup: Array, width := CARD.x) -> Button:
+	var button := Button.new()
+	var title := card_name(kind, card.id)
+	if card.has("attacker"):  # in a match two sets can share a name: say who hits
+		title = "%s\n%s" % [title, Rules.ROLES[card.attacker]]
+	button.accessibility_name = title.replace("\n", " ")  # the name is drawn, not the button's text
+	button.set_meta("kind", kind)
+	button.custom_minimum_size = CARD * (width / CARD.x)
+	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
+		button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+	var play: Callable
+	match kind:
+		"serve":
+			play = _draw_serve.bind(button, card.id, serve_path(from, card.id))
+		"set":
+			play = _draw_set.bind(button, set_arrow(from, card))
+		"attack":
+			play = _draw_attack.bind(button, card.id, attack_path(from, card.id))
+		"block":
+			play = _draw_block.bind(button, card.style, block_marks(card))
+		"dig":
+			play = _draw_dig.bind(button, dig_moves(lineup, card))
+		"receive":
+			play = _draw_dig.bind(button, receive_moves(lineup, card.id))
+	button.draw.connect(_draw_face.bind(button, kind, title, play))
+	return button
 
 
-func _draw_set(button: Button, arrow: PackedVector2Array) -> void:
+# a card on a menu screen: with no rally to read, its play starts from one typical position
+static func menu_face(kind: String, id: String, width: float) -> Button:
+	var card := {"id": id}
+	var from := Vector3.ZERO
+	var lineup := [0, 1, 2, 3]
+	match kind:
+		"serve":
+			from = Rules.court(0, 0, 10, 0)
+		"set":
+			from = Rules.court(0, SETTING.x, SETTING.y, 0)
+			card.x = {"quick": 0.5, "open": -3.5, "back": 3.0, "slide": 3.5, "pipe": 0.0}[id]
+			card.depth = {"quick": 0.6, "open": 0.8, "back": 3.6, "slide": 0.6, "pipe": 3.6}[id]
+		"attack":
+			from = Vector3(-3, 0, 1)
+		"block":
+			card.style = id.get_slice("_", 0)
+			card.lane = id.get_slice("_", 1)
+			card.count = 2
+		"dig":  # one blocker, on the left of the net
+			card.spots = Rules.new()._defence(0, lineup, [2], -2.5, id)
+	return card_face(kind, card, from, lineup, width)
+
+
+# the name on the card, a long one of two words on two lines
+static func card_name(kind: String, id: String) -> String:
+	var labels: Dictionary = {"serve": Rules.SERVE_LABELS, "attack": Rules.ATTACK_LABELS}.get(kind, {})
+	var words: String = labels.get(id, id.to_upper()).replace("\n", " ").replace("_", " ")
+	return words.replace(" ", "\n") if words.length() > 7 else words
+
+
+static func _draw_face(button: Button, kind: String, title: String, play: Callable) -> void:
+	var colour: Color = KIND_COLOURS[kind]
+	var font := button.get_theme_default_font()
+	button.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE * (button.size.x / CARD.x))
+	var face := StyleBoxFlat.new()
+	var lit := button.has_meta("lit") or button.get_draw_mode() in [BaseButton.DRAW_PRESSED, BaseButton.DRAW_HOVER_PRESSED]
+	face.bg_color = Color("ffe9a8") if lit else CREAM
+	face.border_color = colour
+	face.set_border_width_all(12)
+	face.set_corner_radius_all(24)
+	face.shadow_color = Color(0, 0, 0, 0.4)
+	face.shadow_size = 1
+	face.shadow_offset = Vector2(0, 9)
+	button.draw_style_box(face, Rect2(Vector2.ZERO, CARD))
+	if button.button_pressed:  # the picked card of a toggle
+		var ring := StyleBoxFlat.new()
+		ring.draw_center = false
+		ring.border_color = Color("ff7a1a")
+		ring.set_border_width_all(10)
+		ring.set_corner_radius_all(32)
+		button.draw_style_box(ring, Rect2(Vector2.ZERO, CARD).grow(10))
+
+	var span: Vector2 = {"serve": WHOLE_COURT, "attack": BOTH_HALVES, "dig": DIG_HALF, "receive": DIG_HALF}.get(kind, NEAR_HALF)
+	button.draw_rect(DIAGRAM, Color("d98e4a"))
+	for from_net: float in [-3.0, 3.0, 9.0]:  # attack lines and the near end line
+		if from_net > span.x and from_net < span.y:
+			var line := _on_diagram(0, from_net, span).y
+			button.draw_line(Vector2(DIAGRAM.position.x, line), Vector2(DIAGRAM.end.x, line), Color.WHITE, 4)
+	button.draw_rect(DIAGRAM, Color.WHITE, false, 4)
+	var net := _on_diagram(0, 0, span).y
+	button.draw_line(Vector2(DIAGRAM.position.x, net), Vector2(DIAGRAM.end.x, net), INK, 10)
+	play.call()
+
+	button.draw_circle(Vector2(12, 12), 49, Color.WHITE)  # the badge sticks out over the corner
+	button.draw_circle(Vector2(12, 12), 43, colour)
+	var letter: String = LETTERS[kind]
+	button.draw_string(font, Vector2(-34, 27 if letter.length() > 1 else 32), letter, HORIZONTAL_ALIGNMENT_CENTER, 92,
+			44 if letter.length() > 1 else 56, Color.WHITE)
+	var lines := title.split("\n")
+	for i in lines.size():
+		button.draw_string(font, Vector2(84, 65 if lines.size() == 1 else 46 + i * 40), lines[i],
+				HORIZONTAL_ALIGNMENT_CENTER, 246, 44 if lines.size() == 1 and lines[i].length() < 8 else 38, INK)
+	if button.disabled:
+		button.draw_rect(Rect2(0, 192, CARD.x, 40), INK)
+		button.draw_string(font, Vector2(0, 223), "LOCKED", HORIZONTAL_ALIGNMENT_CENTER, CARD.x, 32, Color.WHITE)
+
+
+static func _draw_set(button: Control, arrow: PackedVector2Array) -> void:
 	_draw_arrow(button, arrow[0], arrow[1])
 	button.draw_circle(arrow[0], 13, INK)  # setter
 	button.draw_circle(arrow[1], 19, Color.WHITE)  # attacker
@@ -534,7 +606,7 @@ func _draw_set(button: Button, arrow: PackedVector2Array) -> void:
 
 
 # a hard hit is a solid dark arrow; a soft one (feint, long push) a dashed white line to a ring
-func _draw_attack(button: Button, card: String, path: PackedVector2Array) -> void:
+static func _draw_attack(button: Control, card: String, path: PackedVector2Array) -> void:
 	button.draw_circle(path[0], 13, INK)  # the hitter
 	var to := path[-1]
 	if card in ["feint", "long", "roll"]:
@@ -550,7 +622,7 @@ func _draw_attack(button: Button, card: String, path: PackedVector2Array) -> voi
 
 # soft serves are white and end in a ring (safe dashed, float wavy, sky a high bow), hard ones are dark
 # with a head (power straight, jump float wavy, side spin bent, short dashed)
-func _draw_serve(button: Button, card: String, path: PackedVector2Array) -> void:
+static func _draw_serve(button: Control, card: String, path: PackedVector2Array) -> void:
 	button.draw_circle(path[0], 13, INK)  # the server
 	match card:
 		"safe":
@@ -570,7 +642,7 @@ func _draw_serve(button: Button, card: String, path: PackedVector2Array) -> void
 
 
 # each defender where they stand now, with an arrow to where they go
-func _draw_dig(button: Button, moves: Array) -> void:
+static func _draw_dig(button: Control, moves: Array) -> void:
 	for move: PackedVector2Array in moves:
 		button.draw_circle(move[0], 15, Color.WHITE)  # defender
 		button.draw_arc(move[0], 15, 0, TAU, 24, INK, 4)
@@ -579,7 +651,7 @@ func _draw_dig(button: Button, moves: Array) -> void:
 
 
 # blockers are full discs for a kill block, rings for soft hands
-func _draw_block(button: Button, style: String, marks: PackedVector2Array) -> void:
+static func _draw_block(button: Control, style: String, marks: PackedVector2Array) -> void:
 	_draw_arrow(button, marks[0], marks[1])
 	_draw_head(button, marks[0], marks[1])
 	for i in range(2, marks.size()):
@@ -588,11 +660,11 @@ func _draw_block(button: Button, style: String, marks: PackedVector2Array) -> vo
 
 
 # the shaft stops where the head starts
-func _draw_arrow(button: Button, from: Vector2, to: Vector2) -> void:
+static func _draw_arrow(button: Control, from: Vector2, to: Vector2) -> void:
 	button.draw_line(from, to - from.direction_to(to) * _head(from, to), INK, 10)
 
 
-func _draw_head(button: Button, from: Vector2, to: Vector2) -> void:
+static func _draw_head(button: Control, from: Vector2, to: Vector2) -> void:
 	var along := from.direction_to(to)
 	var head := _head(from, to)
 	if head > 8:  # a flatter triangle cannot be drawn
@@ -600,7 +672,7 @@ func _draw_head(button: Button, from: Vector2, to: Vector2) -> void:
 				to - along * head - along.orthogonal() * 16]), INK)
 
 
-func _head(from: Vector2, to: Vector2) -> float:
+static func _head(from: Vector2, to: Vector2) -> float:
 	return minf(28, from.distance_to(to))  # a quick's set is short
 
 
@@ -616,21 +688,6 @@ func _set_dim(value: float) -> void:
 	for node in court:
 		var mat: StandardMaterial3D = node.material_override
 		mat.albedo_color = (node.get_meta("color") as Color).darkened(dim)
-
-
-# white faces with dark text, so the cards stand out of the darkened court; the frame has the kind's colour
-func _style_card(button: Button) -> void:
-	for state in ["normal", "hover", "pressed"]:
-		var face := StyleBoxFlat.new()
-		face.bg_color = Color("ffe9a8") if state == "pressed" else Color("f4f2ee")
-		face.border_color = KIND_COLOURS[asked]
-		face.set_border_width_all(8)
-		face.set_corner_radius_all(20)
-		face.content_margin_top = NAME_BOX.position.y  # the label centres in the name box
-		face.content_margin_bottom = DIAGRAM.end.y + 12 - NAME_BOX.end.y
-		button.add_theme_stylebox_override(state, face)
-	for color in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
-		button.add_theme_color_override(color, Color("26232b"))
 
 
 # Poses everyone for the flight that follows touch "now" and returns where each player runs to
@@ -977,6 +1034,7 @@ func _build_cards() -> void:
 	column.add_child(clock)
 	cards = HBoxContainer.new()
 	cards.alignment = BoxContainer.ALIGNMENT_CENTER
+	cards.add_theme_constant_override("separation", 8)  # three cards and a badge fit across
 	column.add_child(cards)
 	add_child(leaving)
 

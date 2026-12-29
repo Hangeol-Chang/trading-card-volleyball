@@ -1054,9 +1054,7 @@ func _check_taps() -> void:
 		open += root.get_process_delta_time()
 		if waited == 1:
 			asked += 1
-			var label: String = main.cards.get_child(0).text
-			var kind := "receive" if "RECEIVE" in label else ("serve" if "SERVE" in label else ("dig" if "EXPECT" in label else (
-					"block" if "BLOCK\n" in label and " x" in label else ("set" if "\nMB" in label or "\nOH" in label or "\nS" in label else "attack"))))
+			var kind: String = main.cards.get_child(0).get_meta("kind")
 			if kind == "receive":
 				_expect(count == 2 and main.action == "held", "two receive cards, before the toss: %d %s" % [count, main.action])
 			kinds[kind] = true
@@ -1260,8 +1258,8 @@ func _check_app() -> void:
 	DirAccess.remove_absolute(SAVE)
 	var app: Node = await _open_app()
 	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
-	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD", "DECK EDIT",
-			"PLAYER PLACEMENT", "PLAYER MANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
+	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD", "DECK\nEDIT",
+			"PLAYER\nPLACEMENT", "PLAYER\nMANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
 	var marked := func(): return app.page.find_children("*", "Button", true, false).filter(
 			func(b): return b.button_pressed).map(func(b): return b.text)
 	_expect(marked.call() == ["NORMAL"], "normal is marked at first: %s" % [marked.call()])
@@ -1274,7 +1272,7 @@ func _check_app() -> void:
 	_expect(marked.call() == ["HARD"], "the level is marked after a restart: %s" % [marked.call()])
 	if not shots.is_empty():
 		await _shot(shots[0], "lobby")
-	for entry: Array in [["DECK EDIT", "deck"], ["PLAYER PLACEMENT", "placement"], ["PLAYER MANAGEMENT", "players"]]:
+	for entry: Array in [["DECK\nEDIT", "deck"], ["PLAYER\nPLACEMENT", "placement"], ["PLAYER\nMANAGEMENT", "players"]]:
 		await _press(app, entry[0])
 		_expect(app.screen == entry[1], "%s opens its screen: %s" % [entry[0], app.screen])
 		await _press(app, "BACK")
@@ -1335,7 +1333,7 @@ func _restart(app: Node) -> Node:
 func _check_placement_screen(app: Node) -> void:
 	var shots := OS.get_cmdline_user_args()
 	app.show_screen("lobby")  # out of the second match
-	await _press(app, "PLAYER PLACEMENT")
+	await _press(app, "PLAYER\nPLACEMENT")
 	_expect("RIGHT FRONT\nS" in _buttons(app) and "RIGHT BACK\nMB 1\nSERVES FIRST" in _buttons(app),
 			"the line-up of today by default: %s" % [_buttons(app)])
 	if not shots.is_empty():
@@ -1344,7 +1342,7 @@ func _check_placement_screen(app: Node) -> void:
 	await _press(app, "SWAP MIDDLE BLOCKERS")
 	await _press(app, "LIBERO: ON")
 	app = await _restart(app)
-	await _press(app, "PLAYER PLACEMENT")
+	await _press(app, "PLAYER\nPLACEMENT")
 	_expect("LEFT FRONT\nS" in _buttons(app) and "LIBERO: OFF" in _buttons(app),
 			"the line-up is the same after a restart: %s" % [_buttons(app)])
 	var saved: Array = app.team.lineup()
@@ -1357,7 +1355,7 @@ func _check_placement_screen(app: Node) -> void:
 
 func _check_players_screen(app: Node) -> void:
 	var shots := OS.get_cmdline_user_args()
-	await _press(app, "PLAYER MANAGEMENT")
+	await _press(app, "PLAYER\nMANAGEMENT")
 	for id in 5:
 		var name: String = app.PLAYERS[id]
 		await _press(app, name)
@@ -1379,7 +1377,7 @@ func _check_players_screen(app: Node) -> void:
 	await _press(app, "SEAM DRIVE")
 	await _press(app, "CUT SHOT")
 	app = await _restart(app)
-	await _press(app, "PLAYER MANAGEMENT")
+	await _press(app, "PLAYER\nMANAGEMENT")
 	_expect(app.team.hands[0] == {"serve": ["float", "sky", "short"], "attack": ["feint", "cut", "straight"]}
 			and "SKY" in _buttons(app) and "CUT SHOT" in _buttons(app),
 			"the new cards are there after a restart: %s" % [app.team.hands[0]])
@@ -1392,35 +1390,50 @@ func _check_players_screen(app: Node) -> void:
 
 func _check_deck_screen(app: Node) -> void:
 	var shots := OS.get_cmdline_user_args()
-	await _press(app, "DECK EDIT")
-	var texts := func(): return app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
-	for header in ["SET  5 / 5  (at least 3)", "BLOCK  5 / 5  (at least 3)", "DIG  4 / 5  (at least 3)",
-			"SERVE RECEIVE  2 / 2  (locked)"]:
+	await _press(app, "DECK\nEDIT")
+	var texts := func(): return app.page.find_children("*", "Label", true, false).filter(
+			func(l): return l.visible).map(func(l): return l.text)
+	for header in ["MY SET", "MY BLOCK", "MY DIG", "5/5 (min 3)", "4/5 (min 3)", "COLLECTION - tap to add",
+			"SERVE RECEIVE 2/2"]:
 		_expect(header in texts.call(), "%s: %s" % [header, texts.call()])
+	var in_deck := _in_deck.bind(app)
 	var locked: Array = app.page.find_children("*", "Button", true, false).filter(func(b): return b.disabled)
-	_expect(locked.map(func(b): return b.text) == ["FORWARD", "BACK"], "the receive cards are locked")
-	await _press(app, "SOFT MIDDLE\nOUT")
-	_expect("A deck holds at most 5 block cards" in texts.call() and app.team.deck.block.size() == 5,
-			"a sixth block card is refused: %s" % [texts.call()])
-	await _press(app, "KILL LEFT\nIN")
-	await _press(app, "SOFT MIDDLE\nOUT")
-	_expect("BLOCK  5 / 5  (at least 3)" in texts.call() and "SOFT MIDDLE\nIN" in _buttons(app), "removed and added")
-	await _press(app, "CROSS\nIN")
-	await _press(app, "DEEP\nIN")
-	_expect("A deck needs at least 3 dig cards" in texts.call() and app.team.deck.dig.size() == 3,
-			"a second dig card cannot go: %s" % [app.team.deck.dig])
+	_expect(locked.map(func(b): return b.accessibility_name) == ["FORWARD", "BACK"], "the receive cards are locked")
+	_expect(app.page.find_children("*", "Button", true, false).size() == 1 + 15 + 2,
+			"back, every deck card once and the two receive cards: %s" % [_buttons(app)])
+	await _press(app, "SOFT MIDDLE")  # from the collection
+	_expect("A deck holds at most 5 block cards" in texts.call() and app.team.deck.block.size() == 5
+			and not in_deck.call("SOFT MIDDLE"), "a sixth block card is refused: %s" % [texts.call()])
+	await _press(app, "KILL LEFT")
+	_expect(not in_deck.call("KILL LEFT") and "A deck holds at most 5 block cards" not in texts.call(),
+			"a tapped deck card goes to the collection")
+	await _press(app, "SOFT MIDDLE")
+	_expect(in_deck.call("SOFT MIDDLE") and app.team.deck.block.size() == 5, "a tapped collection card goes to the deck")
+	await _press(app, "CROSS")  # the dig card: no attack card shows here
+	await _press(app, "DEEP")
+	_expect("A deck needs at least 3 dig cards" in texts.call() and app.team.deck.dig.size() == 3
+			and in_deck.call("DEEP"), "a second dig card cannot go: %s" % [app.team.deck.dig])
 	if not shots.is_empty():
 		await _shot(shots[0], "deck")
+		var scroll: ScrollContainer = app.page.get_child(0)
+		scroll.scroll_vertical = 100000
+		await process_frame
+		await _shot(shots[0], "deck_end")
 	app = await _restart(app)
-	await _press(app, "DECK EDIT")
-	_expect("KILL LEFT\nOUT" in _buttons(app) and "SOFT MIDDLE\nIN" in _buttons(app)
-			and "CROSS\nOUT" in _buttons(app), "the deck is the same after a restart")
+	await _press(app, "DECK\nEDIT")
+	_expect(not _in_deck("KILL LEFT", app) and _in_deck("SOFT MIDDLE", app) and not _in_deck("CROSS", app),
+			"the deck is the same after a restart")
 	await _press(app, "BACK")
 	await _press(app, "MATCH START")
 	_expect(app.court.game.decks[0] == app.team.deck and app.court.game.decks[1] == Rules.DECK_POOL,
 			"the match uses the deck for the home team only")
 	app.queue_free()
 	await process_frame
+
+
+func _in_deck(card: String, app: Node) -> bool:
+	var panel: Node = app.page.find_children("*", "PanelContainer", true, false)[0]
+	return panel.find_children("*", "Button", true, false).any(func(b): return b.accessibility_name == card)
 
 
 # the home team is offered only the set, block and dig cards of its deck
@@ -1531,11 +1544,16 @@ func _check_lineups() -> void:
 
 
 func _buttons(app: Node) -> Array:
-	return app.page.find_children("*", "Button", true, false).map(func(b): return b.text)
+	return app.page.find_children("*", "Button", true, false).map(_label)
+
+
+# a card draws its name itself
+func _label(button: Button) -> String:
+	return button.text if button.text else button.accessibility_name
 
 
 func _press(app: Node, text: String, nth := 0) -> void:
-	var found: Array = app.page.find_children("*", "Button", true, false).filter(func(b): return b.text == text)
+	var found: Array = app.page.find_children("*", "Button", true, false).filter(func(b): return _label(b) == text)
 	_expect(found.size() > nth and not found[nth].disabled, "a button to press: %s in %s" % [text, _buttons(app)])
 	if found.size() > nth:
 		found[nth].pressed.emit()

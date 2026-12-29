@@ -8,12 +8,26 @@ const Team := preload("res://team.gd")
 const PLAYERS: Array[String] = ["MB 1", "S", "MB 2", "OH", "L"]  # in Rules.ROLES order
 const POSITIONS: Array[String] = ["RIGHT BACK", "RIGHT FRONT", "LEFT FRONT", "LEFT BACK"]
 const ROLE_NAMES := {"MB": "MIDDLE BLOCKER", "S": "SETTER", "OH": "OUTSIDE HITTER", "L": "LIBERO"}
-const SCREENS := {"deck": "DECK", "placement": "PLACEMENT", "players": "PLAYERS"}
+const SCREENS := {"deck": "DECK EDIT", "placement": "PLACEMENT", "players": "PLAYERS"}
+# the menu entries of the lobby, and the card colour of each
+const MENU := {"deck": ["DECK\nEDIT", "set"], "placement": ["PLAYER\nPLACEMENT", "block"],
+		"players": ["PLAYER\nMANAGEMENT", "attack"]}
+const CARD_WIDTH := 290.0  # three in a row, inside the deck panel
+const ACCENT := Color("ff7a1a")
+# a locked card is greyed out
+const GREY := """
+shader_type canvas_item;
+
+void fragment() {
+	COLOR.rgb = mix(COLOR.rgb, vec3(dot(COLOR.rgb, vec3(0.299, 0.587, 0.114))), 0.6);
+}
+"""
 
 var screen := "lobby"  # or a key of SCREENS, or "match"
 var court: Node        # the match on screen
 var page: Control      # the lobby or team screen on screen
 var box: VBoxContainer # its rows
+var toast: Label       # the broken deck rule, over the bottom of the screen
 var save_path := "user://team.json"
 var team: Team
 var player := 0  # the one open on the management screen
@@ -62,21 +76,40 @@ func _fill() -> void:
 	for row in box.get_children():
 		box.remove_child(row)
 		row.queue_free()
+	toast.text = broken
+	toast.visible = broken != ""
 	if screen == "lobby":
 		box.alignment = BoxContainer.ALIGNMENT_CENTER
-		_text("TRADING CARD\nVOLLEYBALL", 96)
-		_button("MATCH START", show_screen.bind("match"))
+		var title := _text("TRADING CARD\nVOLLEYBALL", 102)
+		title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.4))
+		title.add_theme_constant_override("shadow_offset_x", 6)
+		title.add_theme_constant_override("shadow_offset_y", 6)
+		_space(330)
+		var start := _button("MATCH START", show_screen.bind("match"))
+		start.custom_minimum_size.y = 180
+		start.add_theme_font_size_override("font_size", 66)
+		for state in ["normal", "hover"]:
+			start.add_theme_stylebox_override(state, page.theme.get_stylebox("pressed", "Button"))
 		var levels := _grid(Rules.LEVELS.size())
 		for key: String in Rules.LEVELS:
 			var level := _button(key.to_upper(), _change.bind(func(): team.level = key), levels)
 			level.toggle_mode = true
 			level.button_pressed = key == team.level
-		for key: String in ["deck", "placement", "players"]:
-			_button({"deck": "DECK EDIT", "placement": "PLAYER PLACEMENT", "players": "PLAYER MANAGEMENT"}[key],
-					show_screen.bind(key))
+		_space(60)
+		var entries := _grid(MENU.size())
+		for key: String in MENU:
+			var entry := _button(MENU[key][0], show_screen.bind(key), entries)
+			entry.custom_minimum_size = Screen.CARD * (CARD_WIDTH / Screen.CARD.x)
+			entry.add_theme_font_size_override("font_size", 34)
+			for state in ["normal", "hover", "pressed"]:
+				var face: StyleBoxFlat = page.theme.get_stylebox(state, "Button").duplicate()
+				face.border_color = Screen.KIND_COLOURS[MENU[key][1]]
+				face.set_border_width_all(12)
+				entry.add_theme_stylebox_override(state, face)
 		return
-	_button("BACK", show_screen.bind("lobby"))
-	_text(SCREENS[screen], 80)
+	box.alignment = BoxContainer.ALIGNMENT_BEGIN
+	_button("BACK", show_screen.bind("lobby")).size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_text(SCREENS[screen], 78)
 	if screen == "placement":
 		_fill_placement()
 	elif screen == "players":
@@ -146,30 +179,71 @@ func _equip(card: String) -> void:
 
 
 func _fill_deck() -> void:
-	_text(broken if broken else "Tap a card to add it or take it out")
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box_style(Screen.CREAM, Screen.INK, 9, 30, 33))
+	panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	box.add_child(panel)
+	var mine := VBoxContainer.new()
+	mine.add_theme_constant_override("separation", 24)
+	panel.add_child(mine)
 	for kind: String in Rules.DECK_POOL:
-		_text("%s  %d / %d  (at least %d)" % [kind.to_upper(), team.deck[kind].size(), Team.DECK_MAX, Team.DECK_MIN])
-		var cards := _grid(3)
+		var header := HBoxContainer.new()
+		mine.add_child(header)
+		var chip := _text("MY %s" % kind.to_upper(), 39, header)
+		chip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		chip.autowrap_mode = TextServer.AUTOWRAP_OFF
+		chip.add_theme_color_override("font_color", Screen.KIND_COLOURS[kind])
+		chip.add_theme_stylebox_override("normal", _box_style(Color.WHITE, Color.WHITE, 0, 0, 12))
+		var count := _text("%d/%d (min %d)" % [team.deck[kind].size(), Team.DECK_MAX, Team.DECK_MIN], 39, header)
+		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		var slots := _grid(3, mine)
+		for card: String in team.deck[kind]:
+			_deck_card(kind, card, slots)
+		for i in Team.DECK_MAX - team.deck[kind].size():
+			_empty_slot(slots)
+	_text("COLLECTION - tap to add", 39)
+	var collection := _grid(3)
+	for kind: String in Rules.DECK_POOL:
 		for card: String in Rules.DECK_POOL[kind]:
-			var button := _card(kind, card, _change.bind(func(): broken = team.toggle(kind, card)), cards)
-			button.toggle_mode = true
-			button.button_pressed = card in team.deck[kind]
-			button.text += "\nIN" if button.button_pressed else "\nOUT"
-	_text("SERVE RECEIVE  2 / 2  (locked)")
-	var receive := _grid(2)
+			if card not in team.deck[kind]:
+				_deck_card(kind, card, collection)
+	_text("SERVE RECEIVE 2/2", 39)
+	var receive := _grid(3)
+	var grey := ShaderMaterial.new()
+	grey.shader = Shader.new()
+	grey.shader.code = GREY
 	for card: String in Rules.FORMATIONS:
-		_card("receive", card, func(): pass, receive).disabled = true
+		var locked := _card("receive", card, func(): pass, receive)
+		locked.disabled = true
+		locked.material = grey
+	_space(120)  # the last row clears the rule shown at the bottom
 
 
-# a button framed in the colour of its card kind
+func _deck_card(kind: String, card: String, to: Node) -> void:
+	_card(kind, card, _change.bind(func(): broken = team.toggle(kind, card)), to)
+
+
+func _empty_slot(to: Node) -> void:
+	var slot_box := Control.new()
+	slot_box.custom_minimum_size = Screen.CARD * (CARD_WIDTH / Screen.CARD.x)
+	slot_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	slot_box.draw.connect(func():
+		var faded := Color(Screen.INK, 0.45)
+		var end := slot_box.size
+		var corners := [Vector2.ZERO, Vector2(end.x, 0), end, Vector2(0, end.y)]
+		for i in 4:
+			slot_box.draw_dashed_line(corners[i], corners[(i + 1) % 4], faded, 6, 18)
+		slot_box.draw_string(slot_box.get_theme_default_font(), Vector2(0, end.y / 2 + 20), "+",
+				HORIZONTAL_ALIGNMENT_CENTER, end.x, 60, faded))
+	to.add_child(slot_box)
+
+
+# a card with the face it has in a match
 func _card(kind: String, card: String, pressed: Callable, to: Node) -> Button:
-	var names: Dictionary = {"serve": Rules.SERVE_LABELS, "attack": Rules.ATTACK_LABELS}.get(kind, {})
-	var button := _button(names.get(card, card.to_upper()).replace("\n", " ").replace("_", " "), pressed, to)
-	for state in ["normal", "hover", "pressed", "disabled"]:
-		var face: StyleBoxFlat = page.theme.get_stylebox(state, "Button").duplicate()
-		face.border_color = Screen.KIND_COLOURS[kind]
-		face.set_border_width_all(10)
-		button.add_theme_stylebox_override(state, face)
+	var button: Button = Screen.menu_face(kind, card, CARD_WIDTH)
+	button.mouse_filter = Control.MOUSE_FILTER_PASS
+	button.pressed.connect(pressed, CONNECT_DEFERRED)
+	to.add_child(button)
 	return button
 
 
@@ -180,47 +254,78 @@ func _change(change: Callable) -> void:
 	_fill()
 
 
-func _grid(columns: int) -> GridContainer:
+func _grid(columns: int, to: Node = null) -> GridContainer:
 	var grid := GridContainer.new()
 	grid.columns = columns
-	grid.add_theme_constant_override("h_separation", 16)
-	grid.add_theme_constant_override("v_separation", 16)
-	box.add_child(grid)
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	# full width even with few cards, so a short row starts at the left
+	grid.custom_minimum_size.x = CARD_WIDTH * 3 + 48
+	grid.add_theme_constant_override("h_separation", 24)
+	grid.add_theme_constant_override("v_separation", 30)
+	(to if to else box).add_child(grid)
 	return grid
+
+
+func _space(height: int) -> void:
+	var gap := Control.new()
+	gap.custom_minimum_size.y = height
+	box.add_child(gap)
 
 
 func _build_page() -> void:
 	page = ColorRect.new()
-	page.color = Color("3d6b8c")
+	page.color = Color("c98a4b")  # the boards of a gym floor
 	page.set_anchors_preset(Control.PRESET_FULL_RECT)
 	page.theme = _theme()
+	page.draw.connect(func():
+		for x in range(132, int(page.size.x), 138):
+			page.draw_rect(Rect2(x, 0, 6, page.size.y), Color("bd7f42")))
 	add_child(page)
 	var scroll := ScrollContainer.new()
-	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 40)
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	page.add_child(scroll)
+	var margin := MarginContainer.new()  # inside the scroll, so a badge is never cut off at its edge
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	for side in ["left", "top", "right", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 40)
+	scroll.add_child(margin)
 	box = VBoxContainer.new()
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_theme_constant_override("separation", 24)
-	scroll.add_child(box)
+	box.add_theme_constant_override("separation", 30)
+	margin.add_child(box)
+	toast = _text("", 36, page)
+	toast.add_theme_color_override("font_color", Color.WHITE)
+	toast.add_theme_stylebox_override("normal", _box_style(Color("c62828"), Color("c62828"), 0, 24, 30))
+	toast.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE, Control.PRESET_MODE_MINSIZE, 40)
+	toast.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
 
-# plain controls in the look of the cards: cream faces, dark text and frame
+func _box_style(fill: Color, edge: Color, border: int, radius: int, padding: int) -> StyleBoxFlat:
+	var face := StyleBoxFlat.new()
+	face.bg_color = fill
+	face.border_color = edge
+	face.set_border_width_all(border)
+	face.set_corner_radius_all(radius)
+	face.set_content_margin_all(padding)
+	return face
+
+
+# the wooden gym style: cream faces with a dark frame and a drop shadow, orange when picked
 func _theme() -> Theme:
 	var theme := Theme.new()
-	theme.default_font_size = 44
-	for state in ["normal", "hover", "pressed", "disabled"]:
-		var face := StyleBoxFlat.new()
-		face.bg_color = {"pressed": Color("ffe9a8"), "disabled": Color("c9c6c0")}.get(state, Color("f4f2ee"))
-		face.border_color = Screen.INK
-		face.set_border_width_all(6)
-		face.set_corner_radius_all(20)
-		face.set_content_margin_all(20)
+	theme.default_font_size = 45
+	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		var fill: Color = {"pressed": ACCENT, "hover_pressed": ACCENT, "disabled": Color("c9c6c0")}.get(state, Screen.CREAM)
+		var face := _box_style(fill, Screen.INK, 9, 24, 24)
+		face.shadow_color = Color(0, 0, 0, 0.4)
+		face.shadow_size = 1
+		face.shadow_offset = Vector2(0, 12)
 		theme.set_stylebox(state, "Button", face)
 	for color in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color",
 			"font_hover_pressed_color", "font_disabled_color"]:
 		theme.set_color(color, "Button", Screen.INK)
+	theme.set_color("font_color", "Label", Screen.INK)
 	theme.set_stylebox("focus", "Button", StyleBoxEmpty.new())
 	return theme
 
