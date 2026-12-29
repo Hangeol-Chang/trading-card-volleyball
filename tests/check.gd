@@ -1356,20 +1356,41 @@ func _check_placement_screen(app: Node) -> void:
 
 
 func _check_players_screen(app: Node) -> void:
+	for reach: Array in [[270, 0], [280, 0], [360, 100], [370, 100]]:  # jump stays on the hexagon
+		var stats: Dictionary = Rules.STATS[0].duplicate()
+		stats.spike_reach = reach[0]
+		_expect(app.hex_values(stats)[5] == reach[1], "jump of a %d cm reach: %s" % [reach[0], app.hex_values(stats)])
 	var shots := _shot_args()
 	await _press(app, "PLAYER\nMANAGEMENT")
+	# [full name, role, body lines, stat hexagon]; jump of 335 cm is 68.75, shown as 69
+	var shown := [
+		["KANG TAEO", "MIDDLE BLOCKER", "HEIGHT 195 cm · 88 kg", "SPIKE 335 · BLOCK 325 cm",
+				"CONTROL 45, POWER 60, AGILITY 45, BALANCE 45, STAMINA 50, JUMP 69"],
+		["SEO YUJIN", "SETTER", "HEIGHT 183 cm · 75 kg", "SPIKE 315 · BLOCK 300 cm",
+				"CONTROL 85, POWER 40, AGILITY 65, BALANCE 65, STAMINA 60, JUMP 44"],
+		["BAEK DOHA", "MIDDLE BLOCKER", "HEIGHT 198 cm · 92 kg", "SPIKE 340 · BLOCK 330 cm",
+				"CONTROL 40, POWER 65, AGILITY 40, BALANCE 40, STAMINA 45, JUMP 75"],
+		["HAN JIWOO", "OUTSIDE HITTER", "HEIGHT 190 cm · 82 kg", "SPIKE 330 · BLOCK 315 cm",
+				"CONTROL 55, POWER 75, AGILITY 55, BALANCE 55, STAMINA 65, JUMP 63"],
+		["YOON SORA", "LIBERO", "HEIGHT 175 cm · 68 kg", "SPIKE 290 · BLOCK 280 cm",
+				"CONTROL 80, POWER 30, AGILITY 85, BALANCE 80, STAMINA 70, JUMP 13"]]
 	for id in 5:
-		var name: String = app.PLAYERS[id]
+		var name: String = shown[id][0]
 		await _press(app, name)
 		var texts: Array = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
-		_expect(app.ROLE_NAMES[Rules.ROLES[id]] in texts and "POWER  %d" % Rules.STATS[id].power in texts
-				and "HEIGHT  %d cm" % Rules.STATS[id].height in texts, "role and stats of %s: %s" % [name, texts])
+		_expect(shown[id].slice(0, 4).all(func(t): return t in texts), "the panel of %s: %s" % [name, texts])
+		_expect(app.page.find_children("*", "Control", true, false).any(
+				func(c): return c.accessibility_name == shown[id][4]), "the stat hexagon of " + name)
+		var pictures: Array = app.page.find_children("*", "TextureRect", true, false).filter(
+				func(t): return t.texture is AtlasTexture)  # the scroll bar has its own
+		_expect(pictures.size() == 1 and pictures[0].texture.atlas.resource_path.ends_with(
+				"team_orange_black_sheet.png" if id == 4 else "team_black_orange_sheet.png"), "the picture of " + name)
 		var cards := _buttons(app).size() - 6  # back and five players
 		_expect(cards == (0 if id == Rules.LIBERO else 6), "3 serves and 3 attacks, none for the libero: %d" % cards)
 		_expect(app.page.find_children("*", "LineEdit", true, false).is_empty()
 				and app.page.find_children("*", "Range", true, false).filter(func(r): return r is Slider or r is SpinBox).is_empty(),
 				"stats have no edit control")
-	await _press(app, "MB 1")
+	await _press(app, "KANG TAEO")
 	await _press(app, "JUMP FLOAT")  # an equipped serve
 	var offered := _buttons(app).slice(12)
 	_expect(offered == ["SAFE", "POWER", "SKY", "SIDE SPIN"], "only cards not equipped are offered: %s" % [offered])
@@ -1549,9 +1570,9 @@ func _buttons(app: Node) -> Array:
 	return app.page.find_children("*", "Button", true, false).map(_label)
 
 
-# a card draws its name itself
+# a card draws its name itself; a player chip shows the given name and is named in full
 func _label(button: Button) -> String:
-	return button.text if button.text else button.accessibility_name
+	return button.accessibility_name if button.accessibility_name else button.text
 
 
 func _press(app: Node, text: String, nth := 0) -> void:

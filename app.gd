@@ -6,6 +6,9 @@ const Screen := preload("res://main.gd")  # for the card colours
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
 const PLAYERS: Array[String] = ["MB 1", "S", "MB 2", "OH", "L"]  # in Rules.ROLES order
+const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA"]  # same order
+const AXES: Array[String] = ["CONTROL", "POWER", "AGILITY", "BALANCE", "STAMINA", "JUMP"]  # clockwise from the top
+const FIGURE := Rect2(15, 14, 19, 30)  # the standing player, seen from the front, on a team sheet
 const POSITIONS: Array[String] = ["RIGHT BACK", "RIGHT FRONT", "LEFT FRONT", "LEFT BACK"]
 const ROLE_NAMES := {"MB": "MIDDLE BLOCKER", "S": "SETTER", "OH": "OUTSIDE HITTER", "L": "LIBERO"}
 const SCREENS := {"deck": "DECK EDIT", "placement": "PLACEMENT", "players": "PLAYERS"}
@@ -135,17 +138,20 @@ func _fill_placement() -> void:
 
 
 func _fill_players() -> void:
-	var list := _grid(5)
-	for id in PLAYERS.size():
-		var button := _button(PLAYERS[id], _open.bind(id), list)
-		button.toggle_mode = true
-		button.button_pressed = id == player
-	var role: String = Rules.ROLES[player]
-	_text(ROLE_NAMES[role], 64)
-	var stats := _grid(2)
-	for key: String in Rules.STATS[player]:
-		var unit: String = {"height": " cm", "spike_reach": " cm", "block_reach": " cm", "weight": " kg"}.get(key, "")
-		_text("%s  %d%s" % [key.to_upper().replace("_", " "), Rules.STATS[player][key], unit], 36, stats)
+	var list := _grid(NAMES.size())
+	for id in NAMES.size():
+		var chip := _button(NAMES[id].get_slice(" ", 1), _open.bind(id), list)
+		chip.accessibility_name = NAMES[id]
+		chip.toggle_mode = true
+		chip.button_pressed = id == player
+		chip.icon = _picture(id)
+		chip.expand_icon = true
+		chip.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		chip.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		chip.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		chip.custom_minimum_size.y = 260
+		chip.add_theme_font_size_override("font_size", 30)
+	_fill_panel()
 	for kind: String in team.hands[player]:  # the libero has none
 		_text("%s CARDS" % kind.to_upper())
 		var row := _grid(Team.HAND)
@@ -159,6 +165,76 @@ func _fill_players() -> void:
 			for card: String in (Rules.SERVE_ODDS if kind == "serve" else Rules.ATTACK_ODDS):
 				if card not in team.hands[player][kind]:
 					_card(kind, card, _equip.bind(card), others)
+	if player == Rules.LIBERO:
+		_text("The libero does not serve or attack.", 36)
+
+
+# the picture on the left; name, role, body numbers and the stat hexagon on the right
+func _fill_panel() -> void:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box_style(Screen.CREAM, Screen.INK, 9, 30, 33))
+	panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	box.add_child(panel)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
+	panel.add_child(row)
+	var picture := TextureRect.new()
+	picture.texture = _picture(player)
+	picture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	picture.custom_minimum_size = FIGURE.size * 15
+	row.add_child(picture)
+	var facts := VBoxContainer.new()
+	facts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(facts)
+	var stats: Dictionary = Rules.STATS[player]
+	for line: Array in [[NAMES[player], 54], [ROLE_NAMES[Rules.ROLES[player]], 36],
+			["HEIGHT %d cm · %d kg" % [stats.height, stats.weight], 33],
+			["SPIKE %d · BLOCK %d cm" % [stats.spike_reach, stats.block_reach], 33]]:
+		_text(line[0], line[1], facts).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_hexagon(hex_values(stats), facts)
+
+
+func _picture(id: int) -> AtlasTexture:
+	var picture := AtlasTexture.new()
+	picture.atlas = Screen.SHEETS[0][int(id == Rules.LIBERO)]
+	picture.region = FIGURE
+	return picture
+
+
+# the stats on the axes of AXES; jump is the spike reach, 280..360 cm as 0..100
+static func hex_values(stats: Dictionary) -> Array:
+	var jump := clampi(roundi(remap(stats.spike_reach, 280, 360, 0, 100)), 0, 100)
+	return [stats.control, stats.power, stats.agility, stats.balance, stats.stamina, jump]
+
+
+func _hexagon(values: Array, to: Node) -> void:
+	var graph := Control.new()
+	graph.custom_minimum_size.y = 520
+	graph.mouse_filter = Control.MOUSE_FILTER_PASS
+	graph.accessibility_name = ", ".join(range(AXES.size()).map(func(i): return "%s %d" % [AXES[i], values[i]]))
+	graph.draw.connect(func():
+		var centre := graph.size / 2
+		var radius := minf(graph.size.x * 0.29, graph.size.y * 0.31)  # leaves room for the labels
+		var ring := func(shares: Array) -> PackedVector2Array:
+			return PackedVector2Array(range(AXES.size()).map(
+					func(i): return centre + Vector2.UP.rotated(TAU * i / AXES.size()) * radius * shares[i]))
+		for share: float in [1.0 / 3, 2.0 / 3, 1.0]:
+			var web: PackedVector2Array = ring.call(range(AXES.size()).map(func(_i): return share))
+			web.append(web[0])
+			graph.draw_polyline(web, Color(Screen.INK, 0.3), 3)
+		var shape: PackedVector2Array = ring.call(values.map(func(v): return maxf(v, 1) / 100.0))
+		graph.draw_colored_polygon(shape, Color(ACCENT, 0.6))
+		shape.append(shape[0])
+		graph.draw_polyline(shape, Screen.INK, 6)
+		var font := graph.get_theme_default_font()
+		var spots: PackedVector2Array = ring.call(range(AXES.size()).map(func(_i): return 1.4))
+		for i in AXES.size():
+			for line: Array in [[AXES[i], -4], ["%d" % values[i], 30]]:
+				graph.draw_string(font, spots[i] + Vector2(-100, line[1]), line[0], HORIZONTAL_ALIGNMENT_CENTER,
+						200, 30, Screen.INK))
+	to.add_child(graph)
 
 
 func _open(id: int) -> void:
