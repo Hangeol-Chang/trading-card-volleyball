@@ -263,6 +263,7 @@ func _check_scene() -> void:
 	var impact := {}    # the hard hit on screen
 	var impacts := {}   # action -> hard hits felt
 	var waves := []      # [strength, pixels across] of each hard hit
+	var trails := 0      # frames with a trail behind the ball
 	var bounces := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -276,6 +277,12 @@ func _check_scene() -> void:
 			seen["cards"] = true
 			await _shot(shots[0], "cards_%d" % seen.size())
 		var view: Camera3D = main.get_viewport().get_camera_3d()
+		_expect(main.blur.visible == main.burst.visible, "the picture is blurred only during a hit")
+		if main.ghosts.any(func(g: Sprite3D) -> bool: return g.visible):
+			trails += 1
+			_expect(main.touch.action in ["serve", "attack", "block"] and main.hit_strength(main.touch,
+					main.game.stats[main.touch.team][main.touch.player]) >= main.HARD,
+					"a trail only behind a hard hit: %s" % [main.touch])
 		if main.burst.visible:
 			if impact.is_empty():
 				impact = {"touch": main.touch, "ball": main.ball.position, "frames": 0, "still": 0, "shook": false}
@@ -473,6 +480,8 @@ func _check_scene() -> void:
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
 	for action in ["serve", "receive", "set", "attack"]:
 		_expect(seen.has(action), "screen shows " + action)
+	_expect(not shots.is_empty() or trails > 0, "hard hits left a trail")
+	print("trail frames: ", trails)
 	waves.sort()
 	_expect(waves.size() > 1 and waves[0][1] < waves[-1][1], "a stronger hit sends a larger wave: %s" % [waves])
 	for i in range(1, waves.size()):

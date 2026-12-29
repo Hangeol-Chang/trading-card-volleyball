@@ -107,6 +107,26 @@ void fragment() {
 	COLOR = vec4(1.0, 1.0, 1.0, clamp(alpha, 0.0, 1.0) * (1.0 - smoothstep(0.92, 1.0, length(p))));
 }
 """
+const BLUR := 0.035      # share of the way to the contact that a strength 1 hit smears the picture
+const BLUR_SHADER := """
+shader_type canvas_item;
+
+uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear;
+uniform vec2 center;  // the contact, in screen UV
+uniform float amount;
+
+void fragment() {
+	vec2 away = SCREEN_UV - center;
+	float reach = amount * smoothstep(0.03, 0.25, length(away));  // the contact itself stays sharp
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < 8; i++) {
+		sum += texture(screen, SCREEN_UV - away * reach * float(i) / 7.0).rgb;
+	}
+	COLOR = vec4(sum / 8.0, 1.0);
+}
+"""
+const GHOSTS := 5        # copies of the ball trailing a hard hit
+const GHOST_LAG := 0.025 # seconds of flight between one copy and the next
 
 signal closed  # tapped after the match has ended
 
@@ -115,6 +135,7 @@ var game := Rules.new()
 var players: Array[AnimatedSprite3D] = []  # five per team in Rules.ROLES order, near team first
 var player_shadows: Array[MeshInstance3D] = []  # same order as "players"
 var ball: Sprite3D
+var ghosts: Array[Sprite3D] = []  # the trail of a hard hit, nearest first
 var ball_lens := Node3D.new()  # the ball's parent; "ball.position" stays in court coordinates
 var shadow: MeshInstance3D
 var mark: MeshInstance3D  # where the ball first touched the floor
@@ -147,6 +168,7 @@ var contact := Vector3.ZERO  # where the server's hand meets the ball
 var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
 var over := false           # the result is up, a tap closes the match
 var burst: ColorRect        # soft shockwave at a hard hit
+var blur: ColorRect         # the picture smeared away from a hard hit
 
 
 func _ready() -> void:
@@ -691,8 +713,9 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 	for p in moves:
 		start[p] = p.position
 		runs[p] = _run_timing(p.position, moves[p], seconds, p == toucher)
+	var path := func(t: float) -> Vector3: return from.lerp(to, t) + Vector3.UP * arc * 4 * t * (1 - t)
 	var step := func(t: float) -> void:
-		ball.position = from.lerp(to, t) + Vector3.UP * arc * 4 * t * (1 - t)
+		ball.position = path.call(t)
 		shadow.position = Vector3(ball.position.x, 0.02, ball.position.z)
 		shadow.visible = ball.visible
 		if from != to:  # in flight
@@ -705,6 +728,14 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 			p.position = at
 		_place_shadows()
 		_hide_ball()
+		for i in ghosts.size():
+			var back := t - (i + 1) * GHOST_LAG / seconds
+			var ghost := ghosts[i]
+			ghost.visible = punch >= HARD and ball.visible and back > 0 and t < 1
+			ghost.position = path.call(maxf(back, 0.0))
+			ghost.frame = ball.frame
+			ghost.no_depth_test = ball.no_depth_test
+			ghost.render_priority = ball.render_priority
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
 	var pick := -1
@@ -733,10 +764,13 @@ func _impact(flight: Tween, strength: float, at: Vector3) -> void:
 	burst.position = cam.unproject_position(at) - burst.pivot_offset
 	burst.scale = Vector2.ONE * strength
 	burst.visible = true
+	blur.material.set_shader_parameter("center", cam.unproject_position(at) / get_viewport().get_visible_rect().size)
+	blur.visible = true
 	var slow := minf(SLOW_TIME * strength, SLOW_MAX)
 	var wave := create_tween().set_ignore_time_scale()
-	wave.tween_method(func(t: float): burst.material.set_shader_parameter("progress", t),
-			0.0, 1.0, FREEZE * strength + slow)
+	wave.tween_method(func(t: float):
+		burst.material.set_shader_parameter("progress", t)
+		blur.material.set_shader_parameter("amount", BLUR * strength * (1 - t) * (1 - t)), 0.0, 1.0, FREEZE * strength + slow)
 	var shake := create_tween().set_ignore_time_scale()
 	shake.tween_method(func(t: float):
 		var reach := SHAKE * strength * (1 - t)
@@ -748,6 +782,7 @@ func _impact(flight: Tween, strength: float, at: Vector3) -> void:
 	await get_tree().create_timer(slow, true, false, true).timeout
 	flight.set_speed_scale(1.0)
 	burst.visible = false
+	blur.visible = false
 	wave.kill()
 	shake.kill()
 	cam.h_offset = 0.0
@@ -758,6 +793,15 @@ func _impact(flight: Tween, strength: float, at: Vector3) -> void:
 func _build_burst() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	blur = ColorRect.new()  # under the wave, and under the text's layer, so neither is smeared
+	blur.set_anchors_preset(Control.PRESET_FULL_RECT)
+	blur.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	blur.visible = false
+	var smear := Shader.new()
+	smear.code = BLUR_SHADER
+	blur.material = ShaderMaterial.new()
+	blur.material.shader = smear
+	layer.add_child(blur)
 	burst = ColorRect.new()
 	burst.size = Vector2(WAVE_SIZE, WAVE_SIZE)
 	burst.pivot_offset = burst.size / 2
@@ -901,6 +945,12 @@ func _build_ball() -> void:
 	ball.no_depth_test = true  # until a player covers it, see _hide_ball
 	add_child(ball_lens)
 	ball_lens.add_child(ball)
+	for i in GHOSTS:
+		var ghost: Sprite3D = ball.duplicate()
+		ghost.modulate.a = 0.45 * (1.0 - float(i) / GHOSTS)
+		ghost.visible = false
+		ball_lens.add_child(ghost)
+		ghosts.append(ghost)
 	var disc := CylinderMesh.new()
 	disc.top_radius = BALL_SIZE / 2
 	disc.bottom_radius = BALL_SIZE / 2
