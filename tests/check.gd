@@ -178,13 +178,18 @@ func _check_contact(main: Node) -> void:
 	var sheet: Image = frame.atlas.get_image()
 	var centre: Vector2 = main.PIVOT + Vector2(at.x, -at.y)
 	var radius: float = main.BALL_SIZE / main.PIXEL_SIZE / 2
-	var covered := 0  # bare skin under the ball, above the head: the hand
-	for y in 12:
-		for x in main.FRAME:
-			if Vector2(x + 0.5, y + 0.5).distance_to(centre) <= radius \
-					and sheet.get_pixel(int(frame.region.position.x) + x, int(frame.region.position.y) + y).to_html(false) == "f4c29a":
-				covered += 1
-	_expect(covered >= 3, "%s: the hand is on the ball, %d pixels under it at %s" % [action, covered, centre])
+	# where the art has the hands, in sheet pixels: skin there, and the ball against it. A face is skin too,
+	# and from behind a setter's hands sit just outside the ball, so counting skin under the ball proves nothing.
+	var back: bool = p.get_meta("side") == "back"
+	var hands: Array = {"serve": [Vector2i(32 if back else 16, 23)], "attack": [Vector2i(32 if back else 16, 23)],
+			"set": [Vector2i(16 if back else 17, 24), Vector2i(32 if back else 31, 24)],
+			"block": [Vector2i(15, 24), Vector2i(33, 24)]}[action]
+	var near := INF
+	for hand: Vector2i in hands:
+		var skin := sheet.get_pixelv(Vector2i(frame.region.position) + hand).to_html(false)
+		_expect(skin == "f4c29a", "%s: a hand at %s, not %s" % [action, hand, skin])
+		near = minf(near, Vector2(hand).distance_to(centre - Vector2(0.5, 0.5)))
+	_expect(near <= radius + 3.5, "%s: the ball is on the hand, %.1f pixels from it at %s" % [action, near, centre])
 	_expect(action in ["set", "block"] or at.x * Rules.side(main.touch.team) > 0, "%s: on the right hand's side %s" % [action, at])
 
 
@@ -555,7 +560,7 @@ func _check_scene() -> void:
 			if p.get_parent() != main:  # a near player is drawn pulled: compare at the true distance
 				at /= p.get_parent().scale.x
 			var x: float = at.x * Rules.side(main.touch.team)  # to the server's own hitting side
-			_expect(x > 0.2 and x < 0.8 and at.y > 1.7 and at.y < 2.5,
+			_expect(x > 0.2 and x < 0.8 and at.y > 1.1 and at.y < 1.7,
 					"the ball is on the raised hand at the hit: %s" % at)
 			serving = {}
 			serves += 1

@@ -25,11 +25,11 @@ const JUMP_TIME := 0.3  # seconds up, and the same down
 const APPROACH := 0.6  # metres a server steps in while the toss is in the air
 const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, toward the net
 const TOSS := [1.1, 1.5]  # seconds, arc height
-const HIT := Vector2(8, 37) * PIXEL_SIZE  # the ball on a swing's contact frame: to the hitting side, up from the feet
-const SET_HIT := Vector2(0, 35) * PIXEL_SIZE  # the same for the set's contact frame, over the head
-const BLOCK_HIT := Vector2(10, 37) * PIXEL_SIZE  # the same for the block's raised frame: on the right hand
+const HIT := Vector2(8, 23) * PIXEL_SIZE  # the ball on a swing's contact frame: to the hitting side, up from the feet
+const SET_HIT := Vector2(0, 21) * PIXEL_SIZE  # the same for the set's contact frame, between the hands
+const BLOCK_HIT := Vector2(9, 21) * PIXEL_SIZE  # the same for the block's raised frame: on the right hand
 const PASS_HAND := Vector2(0, 8) * PIXEL_SIZE   # the same for the forearm pass, in front of the waist
-const DIVE_HAND := Vector2(19, 7) * PIXEL_SIZE  # the same for the stretched dive: toward the way it dives
+const DIVE_HAND := Vector2(9, 7) * PIXEL_SIZE  # the same for the stretched dive: toward the way it dives
 # a touch's swing from its contact on, as cues: [seconds into the ball's flight, animation, frame, mirrored]
 const SWING := {
 	"set": [[0.0, "set", 1], [0.1, "set", 2], [JUMP_TIME, "set", 3], [0.48, "idle", 0]],
