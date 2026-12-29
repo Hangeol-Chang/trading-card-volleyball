@@ -13,7 +13,7 @@ const ROWS: Array[String] = ["front", "back"]   # sheet row order
 const POSES: Array[String] = ["idle", "ready", "guard", "backswing"]  # sheet columns
 # frames of each motion; below the two rows of poses, a front and a back row per motion, one column per frame
 const MOTIONS := {"serve": 4, "spike": 4, "set": 4, "block": 3, "sidestep": 4, "pass": 3, "dive": 3, "getup": 3,
-		"run": 4, "approach": 3}
+		"run": 4, "approach": 3, "smash": 4}  # smash: the spike of a hard hit
 const FRAME := 48
 const PIVOT := Vector2(24, 44)  # feet, from long_rig.json
 const PIXEL_SIZE := 0.06        # 30 px mannequin is about 1.8 m
@@ -306,12 +306,12 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 		if diving:
 			seconds += RECOVER
 		elif action in SWING:
-			swings[_toucher(e)] = SWING[action]
+			swings[_toucher(e)] = _smashed(SWING[action], e)
 		var moves := _moves(rally, e, next)
 		var to: Vector3 = e.to
 		if next and next.action in ["set", "attack"]:  # the ball ends on their hands
 			to = contact
-			swings[toucher] = _wind_up(next.action, seconds)
+			swings[toucher] = _smashed(_wind_up(next.action, seconds), next)
 		elif next and next.action == "block":  # stuffed on their hands, the rules' own spot is below them
 			to = _on_block(next, toucher)
 		elif next and next.action == "receive":
@@ -884,6 +884,13 @@ func _block_cues(from: Vector3, to: Vector3, seconds: float) -> Array:
 	return cues
 
 
+# A hard spike twists the body. One whose card is not picked yet has none, and twists from the hit on.
+func _smashed(cues: Array, event: Dictionary) -> Array:
+	if event.action != "attack" or hit_strength(event, game.stats[event.team][event.player]) < HARD:
+		return cues
+	return cues.map(func(c): return [c[0], "smash" if c[1] == "spike" else c[1]] + c.slice(2))
+
+
 # shows the last cue that is due; before the first one the player keeps their pose
 func _swing(p: AnimatedSprite3D, cues: Array, time: float) -> void:
 	var due := cues.filter(func(cue): return cue[0] <= time)
@@ -970,7 +977,7 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 		for p: AnimatedSprite3D in swings:
 			_swing(p, swings[p], t * seconds)
 		for p: AnimatedSprite3D in moves:  # after the cues: a run only replaces a still pose
-			var jumps: bool = p == toucher and swings.get(p, []).any(func(c): return c[1] in ["serve", "spike"])
+			var jumps: bool = p == toucher and swings.get(p, []).any(func(c): return c[1] in ["serve", "spike", "smash"])
 			var far := Vector2(moves[p].x - start[p].x, moves[p].z - start[p].z).length() >= RUN_MIN
 			_gait(p, runs[p], t * seconds, far, jumps, rests[p])
 		_place_shadows()

@@ -167,7 +167,10 @@ func _check_contact(main: Node) -> void:
 	var action: String = main.touch.action
 	var p: AnimatedSprite3D = main._player(main.touch.team, main.touch.player)
 	var cue: Array = [0.0, "block", 1] if action == "block" else main.SWING[action][0]
-	_expect(p.animation == "%s_%s" % [cue[1], p.get_meta("side")] and p.frame == cue[2],
+	var motion: String = cue[1]
+	if action == "attack" and main.hit_strength(main.touch, main.game.stats[main.touch.team][main.touch.player]) >= main.HARD:
+		motion = "smash"  # REQ-17: only a hard spike twists
+	_expect(p.animation == "%s_%s" % [motion, p.get_meta("side")] and p.frame == cue[2],
 			"%s: the contact frame at the hit, not %s %d" % [action, p.animation, p.frame])
 	var cam := root.get_camera_3d()  # where the ball shows on the hitter's billboard, from the feet, in pixels
 	var feet := cam.to_local(Vector3(p.position.x, main.JUMP[action], p.position.z))
@@ -302,6 +305,9 @@ func _check_block_cues(main: Node) -> void:
 func _check_swing(main: Node, p: AnimatedSprite3D, swings: Dictionary, done: Dictionary) -> void:
 	var motion: String = p.animation.get_slice("_", 0)
 	var run: Dictionary = swings.get(p, {})
+	if motion == "smash":  # the same swing as a spike; one picked late turns into it at the hit
+		done["smash"] = done.get("smash", 0) + 1
+		motion = "spike"
 	if motion == "approach":
 		return  # within the serve's toss and backswing, see _check_gait
 	if run and run.motion != motion:
@@ -697,7 +703,7 @@ func _check_scene() -> void:
 		for what in ["received", "dug", "ran up"]:
 			_expect(not shots.is_empty() or approach.get("%s %d" % [what, team], 0) > 0,
 					"%s was measured for team %d: %s" % [what, team, approach])
-	_expect(not shots.is_empty() or ["serve", "spike", "set", "block", "pass", "dive", "getup"].all(
+	_expect(not shots.is_empty() or ["serve", "spike", "smash", "set", "block", "pass", "dive", "getup"].all(
 			func(m): return swung.get(m, 0) > 10), "every motion was measured: %s" % [swung])
 	_expect(not shots.is_empty() or ["pass", "dive", "miss"].all(func(m): return received.get(m, 0) > 0),
 			"passes, dive saves and dive misses were seen: %s" % [received])
