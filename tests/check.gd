@@ -6,6 +6,8 @@ extends SceneTree
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
 const SAVE := "user://team_check.json"
+# written by team.gd of 8163056, the last build before the bench: every part changed from the default
+const OLD_SAVE := '{"deck":{"block":["kill_left","kill_middle","soft_left","soft_right"],"dig":["cross","straight","feint","deep"],"set":["quick","open","back","slide"]},"hands":[{"attack":["feint","seam","straight"],"serve":["safe","jump_float","short"]},{"attack":["feint","long","roll"],"serve":["safe","float","sky"]},{"attack":["straight","roll","cut"],"serve":["safe","side_spin","jump_float"]},{"attack":["cross","straight","seam"],"serve":["power","side_spin","jump_float"]},{}],"level":"hard","libero":false,"setter":3,"swapped":true}'
 const MATCHES := 500
 const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
@@ -1342,6 +1344,8 @@ func _check_placement_screen(app: Node) -> void:
 	var texts: Array = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
 	_expect(["KANG TAEO\nMB", "SEO YUJIN\nS", "HAN JIWOO\nOH", "SERVE 1st", "LIBERO", "BENCH"].all(
 			func(t): return t in texts), "names, roles and places: %s" % [texts])
+	_expect(["NAM HARU", "MOON RIO", "CHOI BOM"].all(func(n): return n in _buttons(app)),
+			"three on the bench: %s" % [_buttons(app)])
 	if not shots.is_empty():
 		await _shot(shots[0], "placement")
 	await _press(app, "ROT")  # as a side-out: position 2 comes to serve
@@ -1358,7 +1362,9 @@ func _check_placement_screen(app: Node) -> void:
 	await _drag(app, "SEO YUJIN", "", Vector2(40, 0))  # dropped on herself
 	_expect(app.screen == "placement", "a longer movement is no tap")
 	for refused: Array in [["SEO YUJIN", "BENCH"], ["SEO YUJIN", "LIBERO"],
-			["SEO YUJIN", "YOON SORA"], ["YOON SORA", "SEO YUJIN"], ["YOON SORA", "ROT"], ["SEO YUJIN", "PLACEMENT"]]:
+			["SEO YUJIN", "YOON SORA"], ["YOON SORA", "SEO YUJIN"], ["YOON SORA", "ROT"], ["SEO YUJIN", "PLACEMENT"],
+			["MOON RIO", "BAEK DOHA"], ["CHOI BOM", "HAN JIWOO"], ["NAM HARU", "SEO YUJIN"], ["NAM HARU", "BENCH"],
+			["NAM HARU", "LIBERO"], ["NAM HARU", "YOON SORA"], ["NAM HARU", "ROT"], ["HAN JIWOO", "NAM HARU"]]:
 		await _drag(app, refused[0], refused[1])
 		_expect(app.screen == "placement" and FileAccess.get_file_as_string(SAVE) == before and app.team.libero,
 				"nothing changes: %s" % [refused])
@@ -1381,7 +1387,26 @@ func _check_placement_screen(app: Node) -> void:
 	await _drag(app, "YOON SORA", "EMPTY")
 	_expect(app.team.libero and "EMPTY" not in app.page.find_children("*", "Label", true, false).map(func(l): return l.text),
 			"the libero is back")
-	for tapped: Array in [["SEO YUJIN", 1], ["YOON SORA", 4]]:
+	await _drag(app, "NAM HARU", "HAN JIWOO")  # the outside hitters exchange
+	var on_court := _line_up(app)
+	_expect("NAM HARU" in on_court and "HAN JIWOO" not in on_court and "HAN JIWOO" in _buttons(app),
+			"the bench hitter is on court: %s" % [on_court])
+	if not shots.is_empty():
+		await _shot(shots[0], "placement_substituted")
+	await _drag(app, "NAM HARU", "KANG TAEO")  # a substitute turns the line-up like any court player
+	_expect(_line_up(app)[on_court.find("KANG TAEO")] == "NAM HARU", "they land there: %s" % [_line_up(app)])
+	on_court = _line_up(app)
+	app = await _restart(app)
+	await _press(app, "PLAYER\nPLACEMENT")
+	_expect(_line_up(app) == on_court, "the substitute is there after a restart: %s" % [_line_up(app)])
+	await _press(app, "BACK")
+	await _press(app, "MATCH START")
+	_expect(app.court.game.stats[0][3] == Team.stats(5) and app.court.game.hands[0][3] == app.team.hands[5],
+			"the match plays the substitute: %s" % [app.court.game.stats[0][3]])
+	app = await _restart(app)
+	await _press(app, "PLAYER\nPLACEMENT")
+	await _drag(app, "HAN JIWOO", "NAM HARU")
+	for tapped: Array in [["SEO YUJIN", 1], ["YOON SORA", 4], ["MOON RIO", 6]]:
 		await _drag(app, tapped[0], tapped[0], Vector2(12, 0))  # a shaky tap
 		_expect(app.screen == "player" and app.player == tapped[1], "a tap opens %s: %s" % [tapped[0], app.screen])
 		await _press(app, "BACK")
@@ -1462,8 +1487,14 @@ func _check_players_screen(app: Node) -> void:
 		["HAN JIWOO", "OUTSIDE HITTER", "HEIGHT 190 cm · 82 kg", "SPIKE 330 · BLOCK 315 cm",
 				"CONTROL 55, POWER 75, AGILITY 55, BALANCE 55, STAMINA 65, JUMP 63"],
 		["YOON SORA", "LIBERO", "HEIGHT 175 cm · 68 kg", "SPIKE 290 · BLOCK 280 cm",
-				"CONTROL 80, POWER 30, AGILITY 85, BALANCE 80, STAMINA 70, JUMP 13"]]
-	for id in 5:
+				"CONTROL 80, POWER 30, AGILITY 85, BALANCE 80, STAMINA 70, JUMP 13"],
+		["NAM HARU", "OUTSIDE HITTER", "HEIGHT 187 cm · 79 kg", "SPIKE 325 · BLOCK 310 cm",
+				"CONTROL 50, POWER 65, AGILITY 60, BALANCE 50, STAMINA 55, JUMP 56"],
+		["MOON RIO", "SETTER", "HEIGHT 180 cm · 72 kg", "SPIKE 305 · BLOCK 295 cm",
+				"CONTROL 70, POWER 35, AGILITY 60, BALANCE 55, STAMINA 50, JUMP 31"],
+		["CHOI BOM", "MIDDLE BLOCKER", "HEIGHT 193 cm · 86 kg", "SPIKE 330 · BLOCK 320 cm",
+				"CONTROL 35, POWER 55, AGILITY 35, BALANCE 40, STAMINA 55, JUMP 63"]]
+	for id in 8:
 		var name: String = shown[id][0]
 		await _press(app, name)
 		var texts: Array = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
@@ -1474,14 +1505,14 @@ func _check_players_screen(app: Node) -> void:
 				func(t): return t.texture is AtlasTexture)  # the scroll bar has its own
 		_expect(pictures.size() == 1 and pictures[0].texture.atlas.resource_path.ends_with(
 				"team_orange_black_sheet.png" if id == 4 else "team_black_orange_sheet.png"), "the picture of " + name)
-		var cards := _buttons(app).size() - 6  # back and five players
+		var cards := _buttons(app).size() - 9  # back and eight players
 		_expect(cards == (0 if id == Rules.LIBERO else 6), "3 serves and 3 attacks, none for the libero: %d" % cards)
 		_expect(app.page.find_children("*", "LineEdit", true, false).is_empty()
 				and app.page.find_children("*", "Range", true, false).filter(func(r): return r is Slider or r is SpinBox).is_empty(),
 				"stats have no edit control")
 	await _press(app, "KANG TAEO")
 	await _press(app, "JUMP FLOAT")  # an equipped serve
-	var offered := _buttons(app).slice(12)
+	var offered := _buttons(app).slice(15)
 	_expect(offered == ["SAFE", "POWER", "SKY", "SIDE SPIN"], "only cards not equipped are offered: %s" % [offered])
 	if not shots.is_empty():
 		await _shot(shots[0], "players")
@@ -1605,7 +1636,7 @@ func _check_lineups() -> void:
 
 	DirAccess.remove_absolute(SAVE)
 	var fresh := Team.load_from(SAVE)
-	_expect(fresh.lineup() == [0, 1, 2, 3] and fresh.libero and fresh.hands == Rules.HANDS
+	_expect(fresh.lineup() == [0, 1, 2, 3] and fresh.libero and fresh.hands.slice(0, 5) == Rules.HANDS
 			and fresh.deck == Team.default_deck() and fresh.level == "normal", "no save: the default setup")
 	var team := Team.new()
 	team.setter = 3
@@ -1614,6 +1645,8 @@ func _check_lineups() -> void:
 	team.save(SAVE)
 	var back := Team.load_from(SAVE)
 	_expect(back.setter == 3 and back.hands == team.hands and back.deck == team.deck, "a save loads as it was")
+	_check_bench()
+	team.save(SAVE)
 	var good: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
 	for level: Variant in [null, "", "HARD", "insane", 2, ["hard"]]:  # null: a save from before levels
 		var data := good.duplicate(true)
@@ -1641,7 +1674,10 @@ func _check_lineups() -> void:
 			func(d): d.hands[0].serve[0] = "nope", func(d): d.hands[0].serve[1] = d.hands[0].serve[2],
 			func(d): d.hands[0].attack.pop_back(), func(d): d.hands[4] = d.hands[0],
 			func(d): d.deck.set = ["quick", "open"], func(d): d.deck.block = Rules.DECK_POOL.block,
-			func(d): d.deck.dig = ["cross", "cross", "deep"], func(d): d.deck.receive = []]:
+			func(d): d.deck.dig = ["cross", "cross", "deep"], func(d): d.deck.receive = [],
+			func(d): d.squad = [5, 1, 2, 3], func(d): d.squad = [0, 1, 0, 3], func(d): d.squad = [0, 1, 2],
+			func(d): d.squad = [0, 1, 2, 8], func(d): d.squad = [0, 1.5, 2, 3], func(d): d.squad = "0123",
+			func(d): d.bench.pop_back(), func(d): d.bench[0].serve[0] = "nope", func(d): d.bench = {}]:
 		var data := good.duplicate(true)
 		change.call(data)
 		bad.append(JSON.stringify(data))
@@ -1650,9 +1686,53 @@ func _check_lineups() -> void:
 		file.store_string(text)
 		file.close()
 		var loaded := Team.load_from(SAVE)
-		_expect(loaded.setter == Rules.SETTER and loaded.hands == Rules.HANDS and loaded.deck == Team.default_deck(),
+		_expect(loaded.setter == Rules.SETTER and loaded.squad == [0, 1, 2, 3] and loaded.hands == Team.default_hands()
+				and loaded.deck == Team.default_deck(),
 				"a bad save gives the default: " + text)
 	DirAccess.remove_absolute(SAVE)
+
+
+# the roster, substitutions, the players of a match and a save from before the bench
+func _check_bench() -> void:
+	_expect(Team.ROLES.slice(0, 5) == Rules.ROLES and Team.ROLES.slice(5) == ["OH", "S", "MB"],
+			"the roster: five and a bench of one hitter, setter and blocker")
+	var out := FileAccess.open(SAVE, FileAccess.WRITE)
+	out.store_string(OLD_SAVE)
+	out.close()
+	var old := Team.load_from(SAVE)
+	var was: Dictionary = JSON.parse_string(OLD_SAVE)
+	_expect(old.setter == 3 and old.swapped and not old.libero and old.level == "hard" and old.deck == was.deck
+			and old.hands.slice(0, 5) == was.hands, "an old save keeps the team: %s %s" % [old.hands, old.deck])
+	_expect(old.squad == [0, 1, 2, 3] and old.hands.slice(5) == [Rules.HANDS[3], Rules.HANDS[1], Rules.HANDS[0]],
+			"and the bench has default cards: %s %s" % [old.squad, old.hands.slice(5)])
+	old.save(SAVE)
+	var written: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
+	_expect(written.hands == was.hands and written.deck == was.deck and written.setter == was.setter
+			and written.swapped == was.swapped and written.libero == was.libero and written.level == was.level,
+			"saved again, an older build reads the same team: %s" % [written])
+	var team := Team.new()
+	for refused: Array in [[5, 0], [5, 4], [6, 3], [7, 1], [4, 3], [0, 2], [5, 7]]:  # [player, onto]
+		team.substitute(refused[0], refused[1])
+		_expect(team.squad == [0, 1, 2, 3], "no exchange: %s %s" % [refused, team.squad])
+	team.substitute(5, 3)
+	team.substitute(6, 1)
+	team.substitute(7, 2)
+	_expect(team.squad == [0, 6, 7, 5], "each takes the place of their role: %s" % [team.squad])
+	team.equip(5, "attack", 0, "cut")
+	team.save(SAVE)
+	var back := Team.load_from(SAVE)
+	_expect(back.squad == team.squad and back.hands == team.hands, "the squad is saved: %s" % [back.squad])
+	var g := Rules.new()
+	back.apply(g)
+	for place: Array in [[0, 0], [1, 6], [2, 7], [3, 5]]:
+		_expect(g.stats[0][place[0]] == Team.stats(place[1]) and g.hands[0][place[0]] == team.hands[place[1]],
+				"the match has player %d in place %d" % [place[1], place[0]])
+	_expect(g.stats[0][3].height == 187 and g.hands[0][3].attack == ["cut", "straight", "blockout"]
+			and g.hands[0][4].is_empty() and g.stats[0][4] == Rules.STATS[4],
+			"with their own stats and cards: %s %s" % [g.stats[0][3], g.hands[0][3]])
+	_expect(g.stats[1] == Rules.STATS and g.hands[1] == Rules.HANDS, "the away team is as before")
+	team.substitute(3, 5)  # the starter comes back off the bench
+	_expect(team.squad == [0, 6, 7, 3], "and back: %s" % [team.squad])
 
 
 func _buttons(app: Node) -> Array:

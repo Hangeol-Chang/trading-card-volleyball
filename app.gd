@@ -5,7 +5,8 @@ const Match := preload("res://main.tscn")
 const Screen := preload("res://main.gd")  # for the card colours
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
-const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA"]  # in Rules.ROLES order
+const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA",
+		"NAM HARU", "MOON RIO", "CHOI BOM"]  # in Team.ROLES order
 const AXES: Array[String] = ["CONTROL", "POWER", "AGILITY", "BALANCE", "STAMINA", "JUMP"]  # clockwise from the top
 const FIGURE := Rect2(15, 14, 19, 30)  # the standing player, seen from the front, on a team sheet
 const POSITIONS: Array[String] = ["RIGHT BACK", "RIGHT FRONT", "LEFT FRONT", "LEFT BACK"]
@@ -16,6 +17,7 @@ const SCREENS := {"deck": "DECK EDIT", "placement": "PLACEMENT", "players": "PLA
 const MENU := {"deck": ["DECK\nEDIT", "set"], "placement": ["PLAYER\nPLACEMENT", "block"],
 		"players": ["PLAYER\nMANAGEMENT", "attack"]}
 const CARD_WIDTH := 290.0  # three in a row, inside the deck panel
+const CHIP := Vector2(165, 270)  # four on the bench and one libero in a row
 const ACCENT := Color("ff7a1a")
 const MATCH_VIEW := Vector2i(1080, 2400)  # the picture of the match, which the placement court is cut from
 # a locked card is greyed out
@@ -137,13 +139,16 @@ func _fill_placement() -> void:
 	var area := _zone("LIBERO", "libero", ACCENT, zones)
 	var bench := _zone("BENCH", "bench", Screen.INK, zones)
 	bench.get_parent().get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for id in range(Team.BENCH, NAMES.size()) + range(Team.BENCH - 1):  # the substitutes first
+		if id not in team.squad:
+			_chip(id, "bench", bench)
 	if team.libero:
 		_chip(Rules.LIBERO, "libero", area)
 	else:
 		_chip(Rules.LIBERO, "bench", bench)
-		var empty := _text("EMPTY", 36, area)
+		var empty := _text("EMPTY", 33, area)
 		empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		empty.custom_minimum_size = Vector2(230, 300)
+		empty.custom_minimum_size = CHIP
 	_text("Drag to change places. Tap to see the player.", 33)
 
 
@@ -171,7 +176,7 @@ func _fill_court() -> void:
 	view.offset_left = -MATCH_VIEW.x / 2.0
 	view.offset_right = MATCH_VIEW.x / 2.0
 	view.offset_bottom = height
-	var spots := team.lineup()
+	var spots := team.lineup().map(func(place): return team.squad[place])
 	for spot: int in [1, 2, 0, 3]:  # the far row first, so the near one draws over it
 		var at := Rules.court(0, Rules.SPOTS[spot].x, Rules.SPOTS[spot].y, 0)
 		var feet := camera.unproject_position(at)
@@ -201,7 +206,7 @@ func _court_player(id: int, spot: int, feet: Vector2, scale: float, to: Node) ->
 	tags.size.x = 300
 	tags.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.add_child(tags)
-	_tag("%s\n%s" % [NAMES[id], Rules.ROLES[id]], Color(Screen.INK, 0.85), Color.WHITE, tags)
+	_tag("%s\n%s" % [NAMES[id], Team.ROLES[id]], Color(Screen.INK, 0.85), Color.WHITE, tags)
 	if spot == 0:
 		_tag("SERVE 1st", Color("ffd23f"), Screen.INK, tags)
 	_draggable(button, "court", id)
@@ -234,7 +239,7 @@ func _zone(title: String, zone: String, edge: Color, to: Node) -> HBoxContainer:
 
 # a player off the court
 func _chip(id: int, zone: String, to: Node) -> void:
-	var chip := _button(NAMES[id].get_slice(" ", 1), _show_player.bind(id), to)
+	var chip := _button("%s\n%s" % [NAMES[id].get_slice(" ", 1), Team.ROLES[id]], _show_player.bind(id), to)
 	chip.accessibility_name = NAMES[id]
 	chip.mouse_filter = Control.MOUSE_FILTER_STOP  # a drag here moves the player, not the page
 	chip.icon = _picture(id)
@@ -243,7 +248,7 @@ func _chip(id: int, zone: String, to: Node) -> void:
 	chip.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 	chip.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	chip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	chip.custom_minimum_size = Vector2(230, 300)
+	chip.custom_minimum_size = CHIP
 	chip.add_theme_font_size_override("font_size", 30)
 	_draggable(chip, zone, id)
 
@@ -266,12 +271,15 @@ func _draggable(control: Control, zone: String, id := -1) -> void:
 			func(_at, data): _drop.call_deferred(data, zone, id))  # deferred: it rebuilds the screen
 
 
-# Court players move among themselves; the libero moves between the libero area and the bench.
+# Court players move among themselves and make way for a bench player of their role; the libero moves
+# between the libero area and the bench.
 func _accepts(data: Variant, zone: String, id: int) -> bool:
 	if not data is Array:
 		return false
 	match zone:
 		"court":
+			if data[0] == "bench":  # the libero's role is no court role
+				return id >= 0 and Team.ROLES[data[1]] == Team.ROLES[id]
 			return data[0] == "court" and data[1] != id
 		"libero":
 			return data == ["bench", Rules.LIBERO]
@@ -279,10 +287,12 @@ func _accepts(data: Variant, zone: String, id: int) -> bool:
 
 
 func _drop(data: Array, zone: String, id: int) -> void:
-	if zone == "court":
-		_change(team.drag.bind(data[1], team.lineup().find(id)))
-	else:
+	if zone != "court":
 		_change(func(): team.libero = zone == "libero")
+	elif data[0] == "bench":
+		_change(team.substitute.bind(data[1], id))
+	else:
+		_change(team.drag.bind(team.squad.find(data[1]), team.lineup().find(team.squad.find(id))))
 
 
 func _show_player(id: int) -> void:
@@ -291,7 +301,7 @@ func _show_player(id: int) -> void:
 
 
 func _fill_players() -> void:
-	var list := _grid(NAMES.size())
+	var list := _grid(4)
 	for id in NAMES.size():
 		var chip := _button(NAMES[id].get_slice(" ", 1), _open.bind(id), list)
 		chip.accessibility_name = NAMES[id]
@@ -340,8 +350,8 @@ func _fill_panel() -> void:
 	var facts := VBoxContainer.new()
 	facts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(facts)
-	var stats: Dictionary = Rules.STATS[player]
-	for line: Array in [[NAMES[player], 54], [ROLE_NAMES[Rules.ROLES[player]], 36],
+	var stats := Team.stats(player)
+	for line: Array in [[NAMES[player], 54], [ROLE_NAMES[Team.ROLES[player]], 36],
 			["HEIGHT %d cm · %d kg" % [stats.height, stats.weight], 33],
 			["SPIKE %d · BLOCK %d cm" % [stats.spike_reach, stats.block_reach], 33]]:
 		_text(line[0], line[1], facts).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
