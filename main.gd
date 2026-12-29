@@ -158,7 +158,12 @@ void fragment() {
 const GHOSTS := 5        # copies of the ball trailing a hard hit
 const GHOST_LAG := 0.025 # seconds of flight between one copy and the next
 
+const SOUNDS := {"hit-4": preload("res://sounds/hit-4.wav"), "hit-5": preload("res://sounds/hit-5.wav"),
+		"hit-6": preload("res://sounds/hit-6.wav"), "point-4": preload("res://sounds/point-4.wav"),
+		"card-4": preload("res://sounds/card-4.wav")}
+
 signal closed  # tapped after the match has ended
+signal sounded(name: String)  # a key of SOUNDS was played
 
 var seed_value := randi()
 var game := Rules.new()
@@ -328,8 +333,10 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 			_chase(moves, swings, e.to, seconds)
 		heading = Vector3(to.x - from.x, 0, to.z - from.z) / seconds * BOUNCE_KEEP
 		shown += 1
+		var strength := hit_strength(e, game.stats[e.team][e.player])
+		_sound(hit_sound(action, strength))  # the flight starts at the contact
 		pick = await _fly(from, to, seconds, _arc(from, to, flight[1]), moves, toucher,
-				options if shown == events.size() else [], hit_strength(e, game.stats[e.team][e.player]), swings)
+				options if shown == events.size() else [], strength, swings)
 	return pick
 
 
@@ -359,6 +366,7 @@ func _show_rally(rally: Dictionary) -> void:
 	touch = {}
 	_show_score(rally.points, rally.sets)
 	note_label.text = tr("%s\nPoint %s") % [tr(rally.reason), tr(NAMES[rally.winner])]
+	_sound("point-4")
 	await get_tree().create_timer(1.5).timeout
 
 
@@ -403,7 +411,9 @@ func _decide(options: Array) -> int:
 	choice = -1
 	for i in options.size():
 		var button := card_face(asked, options[i], asked_at, asked_lineup)
-		button.pressed.connect(func(): choice = i)
+		button.pressed.connect(func():
+			choice = i
+			_sound("card-4"))
 		cards.add_child(button)
 	cards.get_parent().visible = true
 	_slide_in()
@@ -1016,6 +1026,22 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 	if tween.is_running():
 		await tween.finished
 	return pick
+
+
+# the sound of a contact: a serve, spike or block sounds heavier, and heaviest when it is a hard one
+static func hit_sound(touch_action: String, strength: float) -> String:
+	if touch_action not in ["serve", "attack", "block"]:
+		return "hit-4"
+	return "hit-6" if strength >= HARD else "hit-5"
+
+
+func _sound(name: String) -> void:
+	var player := AudioStreamPlayer.new()  # one each, so that sounds overlap
+	player.stream = SOUNDS[name]
+	player.finished.connect(player.queue_free)
+	add_child(player)
+	player.play()
+	sounded.emit(name)
 
 
 # How hard a touch hits; 0 for a receive or a set, which have no card and no block style.

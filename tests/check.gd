@@ -14,7 +14,7 @@ const MATCHES := 500
 const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
 const GROUPS := ["rules", "kits", "matches", "cards", "punch", "lineups", "decks", "stats", "levels", "picks",
-		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app", "languages"]
+		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app", "languages", "sound"]
 const SLOW := ["matches", "decks", "stats", "levels", "picks", "peeking", "habits", "hands", "receive"]
 
 
@@ -1620,7 +1620,7 @@ func _check_app() -> void:
 	var app: Node = await _open_app()
 	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
 	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD"] + I18n.LOCALES.values() \
-			+ ["DECK\nEDIT", "PLAYER\nPLACEMENT", "PLAYER\nMANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
+			+ ["SOUND ON", "DECK\nEDIT", "PLAYER\nPLACEMENT", "PLAYER\nMANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
 	var marked := func(): return app.page.find_children("*", "Button", true, false).filter(
 			func(b): return b.button_pressed and b.text not in I18n.LOCALES.values()).map(func(b): return b.text)
 	_expect(marked.call() == ["NORMAL"], "normal is marked at first: %s" % [marked.call()])
@@ -1674,6 +1674,64 @@ func _check_app() -> void:
 	await _check_placement_screen(app)
 	DirAccess.remove_absolute(SAVE)
 	DirAccess.remove_absolute("user://decisions_check.csv")
+
+
+func _check_sound() -> void:
+	var main: GDScript = load("res://main.gd")
+	_expect(["set", "receive", "serve", "attack", "block"].map(func(a): return main.hit_sound(a, 1.0))
+			== ["hit-4", "hit-4", "hit-6", "hit-6", "hit-6"], "hard contacts")
+	_expect(["set", "receive", "serve", "attack", "block"].map(func(a): return main.hit_sound(a, 0.9))
+			== ["hit-4", "hit-4", "hit-5", "hit-5", "hit-5"], "other contacts")
+	DirAccess.remove_absolute(SAVE)
+	_save_language("en")
+	var app: Node = await _open_app()
+	_expect(app.music.playing and app.music.stream in app.MUSIC, "music plays in the lobby")
+	var heard := {}
+	for i in 40:
+		app._play_music()
+		heard[app.music.stream] = true
+	_expect(heard.size() == 2, "both tracks are picked")
+	_expect(app.MUSIC.all(func(s): return s.loop_mode == AudioStreamWAV.LOOP_FORWARD), "the tracks loop")
+	await _press(app, "SOUND ON")
+	_expect(AudioServer.is_bus_mute(0), "the button switches the sound off")
+	await _press(app, "SOUND OFF")
+	_expect(not AudioServer.is_bus_mute(0), "and on again")
+	await _press(app, "SOUND ON")
+	AudioServer.set_bus_mute(0, false)  # the restart alone has to mute it
+	app = await _restart(app)
+	_expect(AudioServer.is_bus_mute(0), "off is kept over a restart")
+	await _press(app, "SOUND OFF")
+
+	app.show_screen("match")
+	var court: Node = app.court
+	court.log_path = "user://decisions_check.csv"
+	var sounds := []
+	var touches := []  # the sounds that the touches of the finished rallies call for
+	var taps := 0
+	court.sounded.connect(func(name):
+		sounds.append(name)
+		if name == "point-4":
+			for e: Dictionary in court.playing.events:
+				touches.append(court.hit_sound(e.action, court.hit_strength(e, court.game.stats[e.team][e.player]))))
+	Engine.time_scale = 1.0
+	while court.cards.get_child_count() == 0:
+		await process_frame
+	court.cards.get_child(0).pressed.emit()
+	taps += 1
+	Engine.time_scale = 20.0
+	var frames := 0
+	while not court.over and frames < 200000:
+		await process_frame
+		frames += 1
+	Engine.time_scale = 1.0
+	var hits: Array = sounds.filter(func(n): return n.begins_with("hit"))
+	_expect(court.over and sounds.count("point-4") >= 10, "a point sound for each point: %d" % sounds.count("point-4"))
+	_expect(sounds.count("card-4") == taps, "a card sound for the tapped card only: %d" % sounds.count("card-4"))
+	_expect(hits == touches, "one sound for each contact: %d for %d" % [hits.size(), touches.size()])
+	for name: String in ["hit-4", "hit-5", "hit-6"]:
+		_expect(name in hits, name + " is heard in a match")
+	app.queue_free()
+	await process_frame
 
 
 func _save_language(code: String) -> void:

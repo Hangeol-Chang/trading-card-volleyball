@@ -6,6 +6,7 @@ const Screen := preload("res://main.gd")  # for the card colours
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
 const I18n := preload("res://i18n.gd")
+const MUSIC := [preload("res://sounds/bgm-3.wav"), preload("res://sounds/bgm-4.wav")]
 const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA",
 		"NAM HARU", "MOON RIO", "CHOI BOM"]  # in Team.ROLES order
 const AXES: Array[String] = ["CONTROL", "POWER", "AGILITY", "BALANCE", "STAMINA", "JUMP"]  # clockwise from the top
@@ -40,6 +41,7 @@ var toast: Label       # the broken deck rule, over the bottom of the screen
 var save_path := "user://team.json"
 var settings_path := "user://settings.cfg"
 var settings := ConfigFile.new()
+var music := AudioStreamPlayer.new()
 var team: Team
 var player := 0  # the one open on the player or management screen
 var swap: Control      # the window that replaces an equipped card, over the page
@@ -56,6 +58,9 @@ func _ready() -> void:
 	settings.load(settings_path)  # none yet, or unreadable: the defaults
 	I18n.use(I18n.pick(str(settings.get_value("app", "language", "")), OS.get_locale_language()))
 	team = Team.load_from(save_path)
+	AudioServer.set_bus_mute(0, not _sound_on())  # the master bus: music and effects together
+	add_child(music)
+	_play_music()
 	show_screen("lobby")
 
 
@@ -91,6 +96,7 @@ func show_screen(to: String) -> void:
 		page.queue_free()
 		page = null
 	if to == "match":
+		_play_music()
 		court = Match.instantiate()
 		team.apply(court.game)
 		court.closed.connect(show_screen.bind("lobby"), CONNECT_DEFERRED)
@@ -133,6 +139,7 @@ func _fill() -> void:
 			var language := _button(I18n.LOCALES[code], _set_language.bind(code), languages)
 			language.toggle_mode = true
 			language.button_pressed = code == TranslationServer.get_locale()
+		_button("SOUND ON" if _sound_on() else "SOUND OFF", _toggle_sound)
 		_space(60)
 		var entries := _grid(MENU.size())
 		for key: String in MENU:
@@ -164,6 +171,22 @@ func _fill() -> void:
 func _set_language(code: String) -> void:
 	I18n.use(code)
 	_keep("language", code)
+	_fill()
+
+
+func _play_music() -> void:
+	music.stream = MUSIC.pick_random()
+	music.play()
+
+
+func _sound_on() -> bool:
+	return str(settings.get_value("app", "sound", true)) != "false"
+
+
+func _toggle_sound() -> void:
+	var on := not _sound_on()
+	AudioServer.set_bus_mute(0, not on)
+	_keep("sound", on)
 	_fill()
 
 

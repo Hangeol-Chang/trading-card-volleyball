@@ -16,6 +16,8 @@ const TEXT := {  # [Japanese, Korean]
 	"EASY": ["かんたん", "쉬움"],
 	"NORMAL": ["ふつう", "보통"],
 	"HARD": ["むずかしい", "어려움"],
+	"SOUND ON": ["サウンド オン", "소리 켜짐"],
+	"SOUND OFF": ["サウンド オフ", "소리 꺼짐"],
 	"DECK\nEDIT": ["デッキ\n編集", "덱\n편집"],
 	"PLAYER\nPLACEMENT": ["選手\n配置", "선수\n배치"],
 	"PLAYER\nMANAGEMENT": ["選手\n管理", "선수\n관리"],
