@@ -87,10 +87,10 @@ func toggle(kind: String, card: String) -> String:
 	var cards: Array = deck[kind]
 	if card in cards:
 		if cards.size() <= DECK_MIN:
-			return "A deck needs at least %d %s cards" % [DECK_MIN, kind]
+			return tr("A deck needs at least %d %s cards") % [DECK_MIN, tr(kind)]
 		cards.erase(card)
 	elif cards.size() >= DECK_MAX:
-		return "A deck holds at most %d %s cards" % [DECK_MAX, kind]
+		return tr("A deck holds at most %d %s cards") % [DECK_MAX, tr(kind)]
 	else:
 		cards.append(card)
 	return ""

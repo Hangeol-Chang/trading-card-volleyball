@@ -5,6 +5,7 @@ const Match := preload("res://main.tscn")
 const Screen := preload("res://main.gd")  # for the card colours
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
+const I18n := preload("res://i18n.gd")
 const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA",
 		"NAM HARU", "MOON RIO", "CHOI BOM"]  # in Team.ROLES order
 const AXES: Array[String] = ["CONTROL", "POWER", "AGILITY", "BALANCE", "STAMINA", "JUMP"]  # clockwise from the top
@@ -37,6 +38,8 @@ var page: Control      # the lobby or team screen on screen
 var box: VBoxContainer # its rows
 var toast: Label       # the broken deck rule, over the bottom of the screen
 var save_path := "user://team.json"
+var settings_path := "user://settings.cfg"
+var settings := ConfigFile.new()
 var team: Team
 var player := 0  # the one open on the player or management screen
 var swap: Control      # the window that replaces an equipped card, over the page
@@ -49,6 +52,9 @@ var broken := "" # the deck rule the last change would have broken
 
 func _ready() -> void:
 	get_tree().quit_on_go_back = false  # back leaves a team screen first
+	I18n.install()
+	settings.load(settings_path)  # none yet, or unreadable: the defaults
+	I18n.use(I18n.pick(str(settings.get_value("app", "language", "")), OS.get_locale_language()))
 	team = Team.load_from(save_path)
 	show_screen("lobby")
 
@@ -107,7 +113,7 @@ func _fill() -> void:
 	toast.visible = broken != ""
 	if screen == "lobby":
 		box.alignment = BoxContainer.ALIGNMENT_CENTER
-		var title := _text("TRADING CARD\nVOLLEYBALL", 102)
+		var title := _title("TRADING CARD\nVOLLEYBALL", 102)
 		title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.4))
 		title.add_theme_constant_override("shadow_offset_x", 6)
 		title.add_theme_constant_override("shadow_offset_y", 6)
@@ -122,6 +128,11 @@ func _fill() -> void:
 			var level := _button(key.to_upper(), _change.bind(func(): team.level = key), levels)
 			level.toggle_mode = true
 			level.button_pressed = key == team.level
+		var languages := _grid(I18n.LOCALES.size())
+		for code: String in I18n.LOCALES:
+			var language := _button(I18n.LOCALES[code], _set_language.bind(code), languages)
+			language.toggle_mode = true
+			language.button_pressed = code == TranslationServer.get_locale()
 		_space(60)
 		var entries := _grid(MENU.size())
 		for key: String in MENU:
@@ -136,7 +147,7 @@ func _fill() -> void:
 		return
 	box.alignment = BoxContainer.ALIGNMENT_BEGIN
 	_button("BACK", show_screen.bind(_back())).size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_text(SCREENS[screen], 78)
+	_title(SCREENS[screen], 78)
 	if screen == "placement":
 		_fill_placement()
 	elif screen == "players":
@@ -148,6 +159,19 @@ func _fill() -> void:
 	for i in mini(scrolled.size(), rows.size()):  # once the row has its width
 		var row: ScrollContainer = rows[i]
 		row.sort_children.connect(func(): row.scroll_horizontal = scrolled[i], CONNECT_ONE_SHOT)
+
+
+func _set_language(code: String) -> void:
+	I18n.use(code)
+	_keep("language", code)
+	_fill()
+
+
+func _keep(key: String, value: Variant) -> void:
+	settings.set_value("app", key, value)
+	var error := settings.save(settings_path)
+	if error:
+		push_warning("settings save: %s" % error_string(error))
 
 
 func _fill_placement() -> void:
@@ -208,7 +232,7 @@ func _fill_court() -> void:
 # pixels per sprite pixel
 func _court_player(id: int, spot: int, feet: Vector2, scale: float, to: Node) -> void:
 	var button := Button.new()
-	button.accessibility_name = "%s, %s%s" % [NAMES[id], POSITIONS[spot], ", SERVE 1st" if spot == 0 else ""]
+	button.accessibility_name = "%s, %s%s" % [tr(NAMES[id]), tr(POSITIONS[spot]), ", " + tr("SERVE 1st") if spot == 0 else ""]
 	for state in ["normal", "hover", "pressed"]:
 		button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
 	var size := FIGURE.size * scale
@@ -226,7 +250,7 @@ func _court_player(id: int, spot: int, feet: Vector2, scale: float, to: Node) ->
 	tags.size.x = 300
 	tags.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.add_child(tags)
-	_tag("%s\n%s" % [NAMES[id], Team.ROLES[id]], Color(Screen.INK, 0.85), Color.WHITE, tags)
+	_tag("%s\n%s" % [tr(NAMES[id]), Team.ROLES[id]], Color(Screen.INK, 0.85), Color.WHITE, tags)
 	if spot == 0:
 		_tag("SERVE 1st", Color("ffd23f"), Screen.INK, tags)
 	_draggable(button, "court", id)
@@ -266,8 +290,8 @@ func _zone(title: String, zone: String, edge: Color, to: Node) -> HBoxContainer:
 
 # a player off the court
 func _chip(id: int, zone: String, to: Node) -> void:
-	var chip := _button("%s\n%s" % [NAMES[id].get_slice(" ", 1), Team.ROLES[id]], _show_player.bind(id), to)
-	chip.accessibility_name = NAMES[id]
+	var chip := _button("%s\n%s" % [tr(NAMES[id]).get_slice(" ", 1), Team.ROLES[id]], _show_player.bind(id), to)
+	chip.accessibility_name = tr(NAMES[id])
 	chip.mouse_filter = Control.MOUSE_FILTER_STOP  # a drag here moves the player, not the page
 	chip.icon = _picture(id)
 	chip.expand_icon = true
@@ -363,8 +387,8 @@ func _show_player(id: int) -> void:
 func _fill_players() -> void:
 	var list := _row()
 	for id in NAMES.size():
-		var chip := _button(NAMES[id].get_slice(" ", 1), _open.bind(id), list)
-		chip.accessibility_name = NAMES[id]
+		var chip := _button(tr(NAMES[id]).get_slice(" ", 1), _open.bind(id), list)
+		chip.accessibility_name = tr(NAMES[id])
 		chip.toggle_mode = true
 		chip.button_pressed = id == player
 		chip.icon = _picture(id)
@@ -381,7 +405,7 @@ func _fill_players() -> void:
 func _fill_player() -> void:
 	_fill_panel()
 	for kind: String in team.hands[player]:  # the libero has none
-		_text("%s CARDS" % kind.to_upper())
+		_text(tr("%s CARDS" % kind.to_upper()))
 		var row := _grid(Team.HAND)
 		for i in Team.HAND:
 			_card(kind, team.hands[player][kind][i], _open_swap.bind(kind, i), row)
@@ -400,8 +424,8 @@ func _fill_panel() -> void:
 	row.add_child(facts)
 	var stats := Team.stats(player)
 	for line: Array in [[NAMES[player], 54], [ROLE_NAMES[Team.ROLES[player]], 36],
-			["HEIGHT %d cm · %d kg" % [stats.height, stats.weight], 33],
-			["SPIKE %d · BLOCK %d cm" % [stats.spike_reach, stats.block_reach], 33]]:
+			[tr("HEIGHT %d cm · %d kg") % [stats.height, stats.weight], 33],
+			[tr("SPIKE %d · BLOCK %d cm") % [stats.spike_reach, stats.block_reach], 33]]:
 		_text(line[0], line[1], facts).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_hexagon(hex_values(stats), facts)
 
@@ -435,7 +459,7 @@ func _hexagon(values: Array, to: Node) -> void:
 	var graph := Control.new()
 	graph.custom_minimum_size.y = 520
 	graph.mouse_filter = Control.MOUSE_FILTER_PASS
-	graph.accessibility_name = ", ".join(range(AXES.size()).map(func(i): return "%s %d" % [AXES[i], values[i]]))
+	graph.accessibility_name = ", ".join(range(AXES.size()).map(func(i): return "%s %d" % [tr(AXES[i]), values[i]]))
 	graph.draw.connect(func():
 		var centre := graph.size / 2
 		var radius := minf(graph.size.x * 0.29, graph.size.y * 0.31)  # leaves room for the labels
@@ -453,9 +477,9 @@ func _hexagon(values: Array, to: Node) -> void:
 		var font := graph.get_theme_default_font()
 		var spots: PackedVector2Array = ring.call(range(AXES.size()).map(func(_i): return 1.4))
 		for i in AXES.size():
-			for line: Array in [[AXES[i], -4], ["%d" % values[i], 30]]:
+			for line: Array in [[tr(AXES[i]), -4], ["%d" % values[i], 30]]:
 				graph.draw_string(font, spots[i] + Vector2(-100, line[1]), line[0], HORIZONTAL_ALIGNMENT_CENTER,
-						200, 30, Screen.INK))
+						200, Screen.fit(font, line[0], 30, 200), Screen.INK))
 	to.add_child(graph)
 
 
@@ -471,7 +495,7 @@ func _open_swap(kind: String, slot: int) -> void:
 	swap.set_anchors_preset(Control.PRESET_FULL_RECT)
 	page.add_child(swap)
 	var outside := Button.new()
-	outside.accessibility_name = "CLOSE"
+	outside.accessibility_name = tr("CLOSE")
 	outside.set_anchors_preset(Control.PRESET_FULL_RECT)
 	for state in ["normal", "hover", "pressed"]:
 		var dim := StyleBoxFlat.new()
@@ -522,12 +546,12 @@ func _fill_deck() -> void:
 	for kind: String in Rules.DECK_POOL:
 		var header := HBoxContainer.new()
 		box.add_child(header)
-		var chip := _text("MY %s" % kind.to_upper(), 39, header)
+		var chip := _text(tr("MY %s" % kind.to_upper()), 39, header)
 		chip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		chip.autowrap_mode = TextServer.AUTOWRAP_OFF
 		chip.add_theme_color_override("font_color", Screen.KIND_COLOURS[kind])
 		chip.add_theme_stylebox_override("normal", _box_style(Color.WHITE, Color.WHITE, 0, 0, 12))
-		var count := _text("%d/%d (min %d)" % [team.deck[kind].size(), Team.DECK_MAX, Team.DECK_MIN], 39, header)
+		var count := _text(tr("%d/%d (min %d)") % [team.deck[kind].size(), Team.DECK_MAX, Team.DECK_MIN], 39, header)
 		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		var slots := _row()
 		for card: String in team.deck[kind]:
@@ -697,6 +721,18 @@ func _text(text: String, size := 44, to: Node = null) -> Label:
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.add_theme_font_size_override("font_size", size)
 	(to if to else box).add_child(label)
+	return label
+
+
+# a large heading, in the title font of the language, smaller if a line would not fit the page
+func _title(text: String, size: int) -> Label:
+	var label := _text(text, size)
+	var face := I18n.title_font(TranslationServer.get_locale())
+	if face:
+		label.add_theme_font_override("font", face)
+		for line in tr(text).split("\n"):
+			size = Screen.fit(face, line, size, MATCH_VIEW.x - 100)  # the page's margins, and the slant
+		label.add_theme_font_size_override("font_size", size)
 	return label
 
 

@@ -3,6 +3,7 @@
 extends Node3D
 
 const Rules := preload("res://match.gd")
+const I18n := preload("res://i18n.gd")
 # [team][libero?]; near team = black/orange, far team = white/sky blue, liberos in the team kit with its colours swapped
 const SHEETS := [
 	[preload("res://sprites/team_black_orange_sheet.png"), preload("res://sprites/team_orange_black_sheet.png")],
@@ -222,7 +223,7 @@ func _play() -> void:
 		_show_score(game.points, game.sets)  # before play_rally, which already scores
 		var rally: Dictionary = await game.play_rally()
 		await _show_rally(rally)
-	note_label.text = "%s WINS %d - %d\nYOUR PICKS %d / %d (%d%%)\nTAP TO CONTINUE" % [NAMES[game.winner],
+	note_label.text = tr("%s WINS %d - %d\nYOUR PICKS %d / %d (%d%%)\nTAP TO CONTINUE") % [tr(NAMES[game.winner]),
 			game.sets[game.winner], game.sets[1 - game.winner], tapped, decisions,
 			roundi(100.0 * tapped / maxi(decisions, 1))]
 	over = true
@@ -357,7 +358,7 @@ func _show_rally(rally: Dictionary) -> void:
 	action = ""
 	touch = {}
 	_show_score(rally.points, rally.sets)
-	note_label.text = "%s\nPoint %s" % [rally.reason, NAMES[rally.winner]]
+	note_label.text = tr("%s\nPoint %s") % [tr(rally.reason), tr(NAMES[rally.winner])]
 	await get_tree().create_timer(1.5).timeout
 
 
@@ -614,7 +615,14 @@ static func menu_court(world: Node) -> Camera3D:
 static func card_name(kind: String, id: String) -> String:
 	var labels: Dictionary = {"serve": Rules.SERVE_LABELS, "attack": Rules.ATTACK_LABELS}.get(kind, {})
 	var words: String = labels.get(id, id.to_upper()).replace("\n", " ").replace("_", " ")
+	words = TranslationServer.translate(words, I18n.CARD_CONTEXT)
 	return words.replace(" ", "\n") if words.length() > 7 else words
+
+
+# the font size, at most "size", at which "text" is no wider than "width"
+static func fit(font: Font, text: String, size: int, width: float) -> int:
+	var wide := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	return size if wide <= width else int(size * width / wide)
 
 
 static func _draw_face(button: Button, kind: String, title: String, play: Callable) -> void:
@@ -658,10 +666,11 @@ static func _draw_face(button: Button, kind: String, title: String, play: Callab
 	var lines := title.split("\n")
 	for i in lines.size():
 		button.draw_string(font, Vector2(84, 65 if lines.size() == 1 else 46 + i * 40), lines[i],
-				HORIZONTAL_ALIGNMENT_CENTER, 246, 44 if lines.size() == 1 and lines[i].length() < 8 else 38, INK)
+				HORIZONTAL_ALIGNMENT_CENTER, 236,  # short of the border
+				fit(font, lines[i], 44 if lines.size() == 1 and lines[i].length() < 8 else 38, 236), INK)
 	if button.disabled:
 		button.draw_rect(Rect2(0, 192, CARD.x, 40), INK)
-		button.draw_string(font, Vector2(0, 223), "LOCKED", HORIZONTAL_ALIGNMENT_CENTER, CARD.x, 32, Color.WHITE)
+		button.draw_string(font, Vector2(0, 223), TranslationServer.translate("LOCKED"), HORIZONTAL_ALIGNMENT_CENTER, CARD.x, 32, Color.WHITE)
 
 
 static func _draw_set(button: Control, arrow: PackedVector2Array) -> void:
@@ -1153,8 +1162,10 @@ func _show_score(points: Array, sets: Array) -> void:
 	var short := get_viewport().get_visible_rect().size.x > SHORT_SCREEN
 	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT if short else HORIZONTAL_ALIGNMENT_CENTER
 	var board := "%s  %d\n%s  %d" if short else "%s  %d : %d  %s"
-	var values := [NAMES[0], points[0], NAMES[1], points[1]] if short else [NAMES[0], points[0], points[1], NAMES[1]]
-	score_label.text = board % values + "\nSETS  %d - %d" % sets
+	var home := tr(NAMES[0])
+	var away := tr(NAMES[1])
+	var values := [home, points[0], away, points[1]] if short else [home, points[0], points[1], away]
+	score_label.text = board % values + "\n" + tr("SETS  %d - %d") % sets
 
 
 func _build_players() -> void:

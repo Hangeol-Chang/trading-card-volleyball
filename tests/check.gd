@@ -5,14 +5,16 @@ extends SceneTree
 
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
+const I18n := preload("res://i18n.gd")
 const SAVE := "user://team_check.json"
+const SETTINGS := "user://settings_check.cfg"
 # written by team.gd of 8163056, the last build before the bench: every part changed from the default
 const OLD_SAVE := '{"deck":{"block":["kill_left","kill_middle","soft_left","soft_right"],"dig":["cross","straight","feint","deep"],"set":["quick","open","back","slide"]},"hands":[{"attack":["feint","seam","straight"],"serve":["safe","jump_float","short"]},{"attack":["feint","long","roll"],"serve":["safe","float","sky"]},{"attack":["straight","roll","cut"],"serve":["safe","side_spin","jump_float"]},{"attack":["cross","straight","seam"],"serve":["power","side_spin","jump_float"]},{}],"level":"hard","libero":false,"setter":3,"swapped":true}'
 const MATCHES := 500
 const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
 const GROUPS := ["rules", "kits", "matches", "cards", "punch", "lineups", "decks", "stats", "levels", "picks",
-		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app"]
+		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app", "languages"]
 const SLOW := ["matches", "decks", "stats", "levels", "picks", "peeking", "habits", "hands", "receive"]
 
 
@@ -55,7 +57,7 @@ func _run() -> void:
 	var full := "--full" in OS.get_cmdline_user_args()
 	var skipped := []
 	for group: String in GROUPS:
-		if not full and (group in SLOW or not _shot_args().is_empty() and group not in ["scene", "app"]):
+		if not full and (group in SLOW or not _shot_args().is_empty() and group not in ["scene", "app", "languages"]):
 			skipped.append(group)
 		else:
 			await call("_check_" + group)
@@ -1613,20 +1615,21 @@ func _check_app() -> void:
 	var shots := _shot_args()
 	Engine.time_scale = 1.0
 	DirAccess.remove_absolute(SAVE)
+	_save_language("en")  # not the phone's
 	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP  # a portrait phone: the headless window is square
 	var app: Node = await _open_app()
 	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
-	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD", "DECK\nEDIT",
-			"PLAYER\nPLACEMENT", "PLAYER\nMANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
+	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD"] + I18n.LOCALES.values() \
+			+ ["DECK\nEDIT", "PLAYER\nPLACEMENT", "PLAYER\nMANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
 	var marked := func(): return app.page.find_children("*", "Button", true, false).filter(
-			func(b): return b.button_pressed).map(func(b): return b.text)
+			func(b): return b.button_pressed and b.text not in I18n.LOCALES.values()).map(func(b): return b.text)
 	_expect(marked.call() == ["NORMAL"], "normal is marked at first: %s" % [marked.call()])
 	for level: String in ["EASY", "HARD", "HARD"]:  # picking the marked one again keeps it
 		await _press(app, level)
 		_expect(marked.call() == [level], "the picked level is marked: %s" % [marked.call()])
 	app = await _restart(app)
 	marked = func(): return app.page.find_children("*", "Button", true, false).filter(
-			func(b): return b.button_pressed).map(func(b): return b.text)
+			func(b): return b.button_pressed and b.text not in I18n.LOCALES.values()).map(func(b): return b.text)
 	_expect(marked.call() == ["HARD"], "the level is marked after a restart: %s" % [marked.call()])
 	if not shots.is_empty():
 		await _shot(shots[0], "lobby")
@@ -1673,9 +1676,114 @@ func _check_app() -> void:
 	DirAccess.remove_absolute("user://decisions_check.csv")
 
 
+func _save_language(code: String) -> void:
+	var settings := ConfigFile.new()
+	settings.set_value("app", "language", code)
+	settings.save(SETTINGS)
+
+
+# every text of the screen, as shown; names of languages, roles and units stay as they are
+func _latin(node: Node) -> Array:
+	var words := RegEx.create_from_string("[A-Za-z]{2,}")
+	var left := []
+	for c: Control in node.find_children("*", "Control", true, false):
+		if not (c is Label or c is Button) or c.text in I18n.LOCALES.values():
+			continue
+		for found in words.search_all(c.atr(c.text)):
+			if found.get_string() not in ["MB", "OH", "cm", "kg", "SV"]:
+				left.append(c.atr(c.text))
+	return left
+
+
+func _check_languages() -> void:
+	_expect(I18n.pick("", "ko") == "ko" and I18n.pick("", "ja") == "ja" and I18n.pick("", "en") == "en"
+			and I18n.pick("", "fr") == "en", "the phone language, else English")
+	_expect(I18n.pick("ja", "ko") == "ja" and I18n.pick("xx", "ko") == "ko", "a saved language wins")
+	for key: String in I18n.TEXT.keys() + I18n.CARDS.keys():
+		var entry: Array = I18n.TEXT.get(key, I18n.CARDS.get(key))
+		for translated: String in entry:
+			_expect(translated.count("%d") == key.count("%d") and translated.count("%s") == key.count("%s"), "formats of " + key)
+	for i in 2:  # each language's font holds its every character, and the other language's name
+		var code: String = ["ja", "ko"][i]
+		var font := I18n.body_font(code)
+		for entry: Array in I18n.TEXT.values() + I18n.CARDS.values():
+			for c in entry[i].replace("\n", ""):
+				_expect(font.has_char(c.unicode_at(0)), "%s is in the %s font" % [c, code])
+	for c in "日本語한국어":
+		_expect(I18n.JA_FONT.has_char(c.unicode_at(0)), c + " is in the Japanese font")
+	for code: String in I18n.TITLE_FONTS:
+		var face := I18n.title_font(code)
+		for title: String in ["TRADING CARD\nVOLLEYBALL", "DECK EDIT", "PLACEMENT", "PLAYERS", "PLAYER"]:
+			for c in I18n.TEXT[title][0 if code == "ja" else 1].replace("\n", ""):
+				_expect(face.has_char(c.unicode_at(0)), "%s is in the %s title font" % [c, code])
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+	var was := root.size
+	root.size = Vector2i(450, 1000)
+	DirAccess.remove_absolute(SAVE)
+	_save_language("en")
+	var app: Node = await _open_app()
+	for code: String in ["ko", "ja"]:
+		await _press(app, I18n.LOCALES[code])
+		_expect(TranslationServer.get_locale() == code, "the lobby changes the language to " + code)
+		app = await _restart(app)
+		_expect(TranslationServer.get_locale() == code, "the language is kept: " + code)
+		for screen: String in ["lobby", "placement", "player", "players", "deck"]:
+			app.show_screen(screen)
+			for i in 3:
+				await process_frame
+			_expect(_latin(app.page).is_empty(), "%s %s: untranslated %s" % [code, screen, _latin(app.page)])
+			_expect(app.box.get_combined_minimum_size().x <= root.get_visible_rect().size.x - 80,
+					"%s %s: too wide, %d" % [code, screen, app.box.get_combined_minimum_size().x])
+			if not _shot_args().is_empty():
+				await _shot(_shot_args()[0], "%s_%s" % [code, screen])
+		app._open_swap("serve", 0)
+		for kind: String in Rules.DECK_POOL:
+			for card: String in Rules.DECK_POOL[kind]:
+				_expect_translated(load("res://main.gd").card_name(kind, card), code)
+		for card: String in Rules.SERVE_ODDS:
+			_expect_translated(load("res://main.gd").card_name("serve", card), code)
+		for card: String in Rules.ATTACK_ODDS:
+			_expect_translated(load("res://main.gd").card_name("attack", card), code)
+		for card: String in Rules.FORMATIONS:
+			_expect_translated(load("res://main.gd").card_name("receive", card), code)
+		app.team.deck.dig = ["cross", "straight", "feint"]
+		_expect(app.team.toggle("dig", "cross") != "A deck needs at least 3 dig cards", "the deck rule is translated")
+		# a match: the board, the point messages and the result
+		app.show_screen("match")
+		var court: Node = app.court
+		court.log_path = "user://decisions_check.csv"
+		Engine.time_scale = 20.0
+		var pointed := false
+		var frames := 0
+		while not court.over and frames < 200000:
+			await process_frame
+			frames += 1
+			if not pointed and court.action == "" and court.note_label.text != "":
+				pointed = true
+				_expect(_latin(court).is_empty(), "%s match: untranslated %s" % [code, _latin(court)])
+				if not _shot_args().is_empty():
+					await _shot(_shot_args()[0], code + "_point")
+		Engine.time_scale = 1.0
+		_expect(pointed and court.over, code + ": the match ends")
+		_expect(_latin(court).is_empty(), "%s result: untranslated %s" % [code, _latin(court)])
+		if not _shot_args().is_empty():
+			await _shot(_shot_args()[0], code + "_result")
+		app.show_screen("lobby")
+		await process_frame
+	app.queue_free()
+	await process_frame
+	I18n.use("en")
+	root.size = was
+
+
+func _expect_translated(name: String, code: String) -> void:
+	_expect(RegEx.create_from_string("[A-Za-z]").search(name) == null, "%s card %s" % [code, name])
+
+
 func _open_app() -> Node:
 	var app: Node = load("res://app.tscn").instantiate()
 	app.save_path = SAVE  # never the player's own save
+	app.settings_path = SETTINGS
 	root.add_child(app)
 	await process_frame
 	return app
