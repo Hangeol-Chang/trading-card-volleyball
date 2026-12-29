@@ -25,6 +25,11 @@ window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=1
 
+[gui]
+
+; a player moved less than this is a tap: 8 px of the 360 px wide design
+common/drag_threshold=24
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"

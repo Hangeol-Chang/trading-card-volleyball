@@ -1336,23 +1336,112 @@ func _check_placement_screen(app: Node) -> void:
 	var shots := _shot_args()
 	app.show_screen("lobby")  # out of the second match
 	await _press(app, "PLAYER\nPLACEMENT")
-	_expect("RIGHT FRONT\nS" in _buttons(app) and "RIGHT BACK\nMB 1\nSERVES FIRST" in _buttons(app),
-			"the line-up of today by default: %s" % [_buttons(app)])
+	_expect(_line_up(app) == ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO"], "the default line-up: %s" % [_line_up(app)])
+	_expect("KANG TAEO, RIGHT BACK, SERVE 1st" in _buttons(app) and "YOON SORA" in _buttons(app),
+			"position 1 serves, the libero is there: %s" % [_buttons(app)])
+	var texts: Array = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
+	_expect(["KANG TAEO\nMB", "SEO YUJIN\nS", "HAN JIWOO\nOH", "SERVE 1st", "LIBERO", "BENCH"].all(
+			func(t): return t in texts), "names, roles and places: %s" % [texts])
 	if not shots.is_empty():
 		await _shot(shots[0], "placement")
-	await _press(app, "LEFT FRONT\nMB 2")
-	await _press(app, "SWAP MIDDLE BLOCKERS")
-	await _press(app, "LIBERO: ON")
+	await _press(app, "ROT")  # as a side-out: position 2 comes to serve
+	var rules := Rules.new()
+	rules.point_to(1)
+	rules.point_to(0)
+	_expect(app.team.lineup() == rules.rotation[0], "ROT turns as the match does: %s" % [app.team.lineup()])
+	_expect(_line_up(app) == ["SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "KANG TAEO"], "turned: %s" % [_line_up(app)])
+	await _drag(app, "SEO YUJIN", "HAN JIWOO")  # position 1 to 3
+	_expect(_line_up(app) == ["HAN JIWOO", "KANG TAEO", "SEO YUJIN", "BAEK DOHA"], "she lands there: %s" % [_line_up(app)])
+	await _drag(app, "BAEK DOHA", "KANG TAEO")  # the middle blockers
+	_expect(_line_up(app) == ["HAN JIWOO", "BAEK DOHA", "SEO YUJIN", "KANG TAEO"], "exchanged: %s" % [_line_up(app)])
+	var before := FileAccess.get_file_as_string(SAVE)
+	await _drag(app, "SEO YUJIN", "", Vector2(40, 0))  # dropped on herself
+	_expect(app.screen == "placement", "a longer movement is no tap")
+	for refused: Array in [["SEO YUJIN", "BENCH"], ["SEO YUJIN", "LIBERO"],
+			["SEO YUJIN", "YOON SORA"], ["YOON SORA", "SEO YUJIN"], ["YOON SORA", "ROT"], ["SEO YUJIN", "PLACEMENT"]]:
+		await _drag(app, refused[0], refused[1])
+		_expect(app.screen == "placement" and FileAccess.get_file_as_string(SAVE) == before and app.team.libero,
+				"nothing changes: %s" % [refused])
+	await _drag(app, "YOON SORA", "BENCH")
+	texts = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
+	_expect(not app.team.libero and "EMPTY" in texts, "the libero area is empty: %s" % [texts])
+	if not shots.is_empty():
+		await _shot(shots[0], "placement_empty")
 	app = await _restart(app)
 	await _press(app, "PLAYER\nPLACEMENT")
-	_expect("LEFT FRONT\nS" in _buttons(app) and "LIBERO: OFF" in _buttons(app),
-			"the line-up is the same after a restart: %s" % [_buttons(app)])
+	_expect(_line_up(app) == ["HAN JIWOO", "BAEK DOHA", "SEO YUJIN", "KANG TAEO"] and not app.team.libero,
+			"the same after a restart: %s" % [_line_up(app)])
 	var saved: Array = app.team.lineup()
 	await _press(app, "BACK")
 	await _press(app, "MATCH START")
 	_expect(app.court.game.rotation[0] == saved and not app.court.game.libero[0] and app.court.game.libero[1],
 			"the match starts in the saved positions: %s" % [app.court.game.rotation])
+	app = await _restart(app)
+	await _press(app, "PLAYER\nPLACEMENT")
+	await _drag(app, "YOON SORA", "EMPTY")
+	_expect(app.team.libero and "EMPTY" not in app.page.find_children("*", "Label", true, false).map(func(l): return l.text),
+			"the libero is back")
+	for tapped: Array in [["SEO YUJIN", 1], ["YOON SORA", 4]]:
+		await _drag(app, tapped[0], tapped[0], Vector2(12, 0))  # a shaky tap
+		_expect(app.screen == "player" and app.player == tapped[1], "a tap opens %s: %s" % [tapped[0], app.screen])
+		await _press(app, "BACK")
+		_expect(app.screen == "placement", "back returns to the placement screen")
+		await _drag(app, tapped[0], tapped[0], Vector2.ZERO)
+		app.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+		_expect(app.screen == "placement", "so does Android back")
 	await _check_players_screen(await _restart(app))
+
+
+# the names on the court, from position 1
+func _line_up(app: Node) -> Array:
+	var names := []
+	for position: String in app.POSITIONS:
+		for label: String in _buttons(app):
+			if label.get_slice(", ", 1) == position:
+				names.append(label.get_slice(", ", 0))
+	return names
+
+
+# Real mouse input from the player (a court player or a chip) to another one, to "BENCH" or "LIBERO" (their
+# title) or to a button or label; a press and release on the spot but for "shake" is a tap.
+func _drag(app: Node, from: String, to: String, shake := Vector2.INF) -> void:
+	for i in 3:
+		await process_frame  # containers have placed their rows
+	var start := _centre(app, from)
+	var end := start + shake if shake.is_finite() else _centre(app, to)
+	var last := start
+	for step: Array in [[start, true], [start.lerp(end, 0.5), null], [end, null], [end, false]]:
+		var event: InputEventMouse
+		if step[1] == null:
+			event = InputEventMouseMotion.new()
+			event.relative = step[0] - last
+			event.button_mask = MOUSE_BUTTON_MASK_LEFT
+		else:
+			event = InputEventMouseButton.new()
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.pressed = step[1]
+		event.position = step[0]
+		event.global_position = step[0]
+		last = step[0]
+		root.push_input(event, true)
+		await process_frame
+	for i in 3:
+		await process_frame
+
+
+# where to point at it; scrolls it into view first
+func _centre(app: Node, text: String) -> Vector2:
+	var found: Array = app.page.find_children("*", "Control", true, false).filter(func(c):
+		if c is Button:
+			return _label(c).get_slice(", ", 0) == text
+		return c is Label and c.text == text)
+	_expect(not found.is_empty(), "something to drag at: %s" % text)
+	if found.is_empty():
+		return Vector2.ZERO
+	app.page.get_child(0).ensure_control_visible(found[0])
+	var at: Vector2 = found[0].get_global_rect().get_center()
+	_expect(Rect2(Vector2.ZERO, root.get_visible_rect().size).has_point(at), "%s is on screen: %s" % [text, at])
+	return at
 
 
 func _check_players_screen(app: Node) -> void:

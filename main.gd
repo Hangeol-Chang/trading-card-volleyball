@@ -544,6 +544,20 @@ static func menu_face(kind: String, id: String, width: float) -> Button:
 	return card_face(kind, card, from, lineup, width)
 
 
+# puts the court of a match into "world", with nobody on it, and returns its camera
+static func menu_court(world: Node) -> Camera3D:
+	var built := new()
+	built._build_court()
+	built._build_camera()
+	for node in built.get_children():
+		built.remove_child(node)
+		world.add_child(node)
+	built.ball_lens.free()
+	built.leaving.free()
+	built.free()
+	return world.get_child(-1)
+
+
 # the name on the card, a long one of two words on two lines
 static func card_name(kind: String, id: String) -> String:
 	var labels: Dictionary = {"serve": Rules.SERVE_LABELS, "attack": Rules.ATTACK_LABELS}.get(kind, {})

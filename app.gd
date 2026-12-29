@@ -5,18 +5,19 @@ const Match := preload("res://main.tscn")
 const Screen := preload("res://main.gd")  # for the card colours
 const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
-const PLAYERS: Array[String] = ["MB 1", "S", "MB 2", "OH", "L"]  # in Rules.ROLES order
-const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA"]  # same order
+const NAMES: Array[String] = ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA"]  # in Rules.ROLES order
 const AXES: Array[String] = ["CONTROL", "POWER", "AGILITY", "BALANCE", "STAMINA", "JUMP"]  # clockwise from the top
 const FIGURE := Rect2(15, 14, 19, 30)  # the standing player, seen from the front, on a team sheet
 const POSITIONS: Array[String] = ["RIGHT BACK", "RIGHT FRONT", "LEFT FRONT", "LEFT BACK"]
 const ROLE_NAMES := {"MB": "MIDDLE BLOCKER", "S": "SETTER", "OH": "OUTSIDE HITTER", "L": "LIBERO"}
-const SCREENS := {"deck": "DECK EDIT", "placement": "PLACEMENT", "players": "PLAYERS"}
+const SCREENS := {"deck": "DECK EDIT", "placement": "PLACEMENT", "players": "PLAYERS",
+		"player": "PLAYER"}  # "player" is opened from the placement screen
 # the menu entries of the lobby, and the card colour of each
 const MENU := {"deck": ["DECK\nEDIT", "set"], "placement": ["PLAYER\nPLACEMENT", "block"],
 		"players": ["PLAYER\nMANAGEMENT", "attack"]}
 const CARD_WIDTH := 290.0  # three in a row, inside the deck panel
 const ACCENT := Color("ff7a1a")
+const MATCH_VIEW := Vector2i(1080, 2400)  # the picture of the match, which the placement court is cut from
 # a locked card is greyed out
 const GREY := """
 shader_type canvas_item;
@@ -33,7 +34,7 @@ var box: VBoxContainer # its rows
 var toast: Label       # the broken deck rule, over the bottom of the screen
 var save_path := "user://team.json"
 var team: Team
-var player := 0  # the one open on the management screen
+var player := 0  # the one open on the player or management screen
 var slot := []   # [kind, index] of the equipped card being replaced
 var broken := "" # the deck rule the last change would have broken
 
@@ -48,9 +49,13 @@ func _notification(what: int) -> void:
 	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
 		return
 	if screen in SCREENS:
-		show_screen("lobby")
+		show_screen(_back())
 	else:
 		get_tree().quit()
+
+
+func _back() -> String:
+	return "placement" if screen == "player" else "lobby"
 
 
 func show_screen(to: String) -> void:
@@ -111,30 +116,178 @@ func _fill() -> void:
 				entry.add_theme_stylebox_override(state, face)
 		return
 	box.alignment = BoxContainer.ALIGNMENT_BEGIN
-	_button("BACK", show_screen.bind("lobby")).size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_button("BACK", show_screen.bind(_back())).size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_text(SCREENS[screen], 78)
 	if screen == "placement":
 		_fill_placement()
 	elif screen == "players":
 		_fill_players()
+	elif screen == "player":
+		_fill_player()
 	else:
 		_fill_deck()
 
 
 func _fill_placement() -> void:
-	_text("NET")
-	var grid := _grid(2)
-	var spots := team.lineup()
-	for spot: int in [2, 1, 3, 0]:  # as seen from behind the team
-		var first := "\nSERVES FIRST" if spot == 0 else ""
-		var cell := _button("%s\n%s%s" % [POSITIONS[spot], PLAYERS[spots[spot]], first],
-				_change.bind(func(): team.setter = spot), grid)
-		cell.custom_minimum_size.y = 260
-	_text("Tap a position to put the setter there")
-	_button("SWAP MIDDLE BLOCKERS", _change.bind(func(): team.swapped = not team.swapped))
-	_button("LIBERO: %s" % ("ON" if team.libero else "OFF"), _change.bind(func(): team.libero = not team.libero))
+	_fill_court()
+	_button("ROT", _change.bind(team.turn))
+	var zones := HBoxContainer.new()
+	zones.add_theme_constant_override("separation", 24)
+	box.add_child(zones)
+	var area := _zone("LIBERO", "libero", ACCENT, zones)
+	var bench := _zone("BENCH", "bench", Screen.INK, zones)
+	bench.get_parent().get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if team.libero:
-		_text("The libero plays for a middle blocker in the back row")
+		_chip(Rules.LIBERO, "libero", area)
+	else:
+		_chip(Rules.LIBERO, "bench", bench)
+		var empty := _text("EMPTY", 36, area)
+		empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		empty.custom_minimum_size = Vector2(230, 300)
+	_text("Drag to change places. Tap to see the player.", 33)
+
+
+# the near half of the match's court, seen by its camera, with the starting line-up on it
+func _fill_court() -> void:
+	var holder := Control.new()
+	box.add_child(holder)
+	var view := Control.new()  # as wide as the match, so over the margins of the page
+	view.clip_contents = true
+	view.mouse_filter = Control.MOUSE_FILTER_PASS
+	holder.add_child(view)
+	var window := SubViewportContainer.new()
+	window.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	view.add_child(window)
+	var world := SubViewport.new()
+	world.size = MATCH_VIEW
+	world.own_world_3d = true
+	window.add_child(world)
+	var camera := Screen.menu_court(world)
+	var top := camera.unproject_position(Vector3(0, 3.2, 0)).y  # just over the net
+	var height := camera.unproject_position(Vector3(0, 0, 9.5)).y - top  # just behind the end line
+	window.position.y = -top
+	holder.custom_minimum_size.y = height
+	view.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	view.offset_left = -MATCH_VIEW.x / 2.0
+	view.offset_right = MATCH_VIEW.x / 2.0
+	view.offset_bottom = height
+	var spots := team.lineup()
+	for spot: int in [1, 2, 0, 3]:  # the far row first, so the near one draws over it
+		var at := Rules.court(0, Rules.SPOTS[spot].x, Rules.SPOTS[spot].y, 0)
+		var feet := camera.unproject_position(at)
+		var metre := camera.unproject_position(at + Vector3.RIGHT).x - feet.x  # pixels, at this depth
+		_court_player(spots[spot], spot, feet - Vector2(0, top), Screen.PIXEL_SIZE * metre, view)
+
+
+# a player on the court seen from behind, with the name and role under the feet; "scale" is screen
+# pixels per sprite pixel
+func _court_player(id: int, spot: int, feet: Vector2, scale: float, to: Node) -> void:
+	var button := Button.new()
+	button.accessibility_name = "%s, %s%s" % [NAMES[id], POSITIONS[spot], ", SERVE 1st" if spot == 0 else ""]
+	for state in ["normal", "hover", "pressed"]:
+		button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+	var size := FIGURE.size * scale
+	button.position = feet - Vector2(150, size.y)
+	button.size = Vector2(300, size.y + 150)
+	button.pressed.connect(_show_player.bind(id), CONNECT_DEFERRED)
+	to.add_child(button)
+	var back := _picture(id)
+	back.region.position.y += Screen.FRAME  # the sheet's second row
+	var picture := _image(back, size, button)
+	picture.position = Vector2(150 - size.x / 2, 0)
+	picture.size = size
+	var tags := VBoxContainer.new()
+	tags.position.y = size.y
+	tags.size.x = 300
+	tags.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button.add_child(tags)
+	_tag("%s\n%s" % [NAMES[id], Rules.ROLES[id]], Color(Screen.INK, 0.85), Color.WHITE, tags)
+	if spot == 0:
+		_tag("SERVE 1st", Color("ffd23f"), Screen.INK, tags)
+	_draggable(button, "court", id)
+
+
+func _tag(text: String, fill: Color, color: Color, to: Node) -> void:
+	var tag := _text(text, 30, to)
+	tag.autowrap_mode = TextServer.AUTOWRAP_OFF
+	tag.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	tag.add_theme_color_override("font_color", color)
+	tag.add_theme_stylebox_override("normal", _box_style(fill, fill, 0, 12, 6))
+
+
+# a framed, labelled place off the court; returns the row for its players
+func _zone(title: String, zone: String, edge: Color, to: Node) -> HBoxContainer:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box_style(Color(edge, 0.25), edge, 9, 30, 24))
+	panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	to.add_child(panel)
+	var rows := VBoxContainer.new()
+	rows.mouse_filter = Control.MOUSE_FILTER_PASS
+	panel.add_child(rows)
+	_text(title, 39, rows).autowrap_mode = TextServer.AUTOWRAP_OFF
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	rows.add_child(row)
+	_draggable(panel, zone)
+	return row
+
+
+# a player off the court
+func _chip(id: int, zone: String, to: Node) -> void:
+	var chip := _button(NAMES[id].get_slice(" ", 1), _show_player.bind(id), to)
+	chip.accessibility_name = NAMES[id]
+	chip.mouse_filter = Control.MOUSE_FILTER_STOP  # a drag here moves the player, not the page
+	chip.icon = _picture(id)
+	chip.expand_icon = true
+	chip.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	chip.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+	chip.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	chip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	chip.custom_minimum_size = Vector2(230, 300)
+	chip.add_theme_font_size_override("font_size", 30)
+	_draggable(chip, zone, id)
+
+
+# Drag and drop of players: "zone" is "court", "libero" or "bench", and "id" the player on the control,
+# -1 for a zone itself. A drag carries [zone, id] of where it started.
+func _draggable(control: Control, zone: String, id := -1) -> void:
+	control.set_drag_forwarding(
+			func(_at):
+				if id < 0:
+					return null
+				var ghost := Control.new()
+				var size := FIGURE.size * 7
+				var picture := _image(_picture(id), size, ghost)
+				picture.position = -size / 2
+				picture.size = size
+				control.set_drag_preview(ghost)
+				return [zone, id],
+			func(_at, data): return _accepts(data, zone, id),
+			func(_at, data): _drop.call_deferred(data, zone, id))  # deferred: it rebuilds the screen
+
+
+# Court players move among themselves; the libero moves between the libero area and the bench.
+func _accepts(data: Variant, zone: String, id: int) -> bool:
+	if not data is Array:
+		return false
+	match zone:
+		"court":
+			return data[0] == "court" and data[1] != id
+		"libero":
+			return data == ["bench", Rules.LIBERO]
+	return data == ["libero", Rules.LIBERO]
+
+
+func _drop(data: Array, zone: String, id: int) -> void:
+	if zone == "court":
+		_change(team.drag.bind(data[1], team.lineup().find(id)))
+	else:
+		_change(func(): team.libero = zone == "libero")
+
+
+func _show_player(id: int) -> void:
+	player = id
+	show_screen("player")
 
 
 func _fill_players() -> void:
@@ -151,6 +304,11 @@ func _fill_players() -> void:
 		chip.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		chip.custom_minimum_size.y = 260
 		chip.add_theme_font_size_override("font_size", 30)
+	_fill_player()
+
+
+# the panel of the open player and their equipped cards
+func _fill_player() -> void:
 	_fill_panel()
 	for kind: String in team.hands[player]:  # the libero has none
 		_text("%s CARDS" % kind.to_upper())
@@ -178,13 +336,7 @@ func _fill_panel() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 24)
 	panel.add_child(row)
-	var picture := TextureRect.new()
-	picture.texture = _picture(player)
-	picture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	picture.custom_minimum_size = FIGURE.size * 15
-	row.add_child(picture)
+	_image(_picture(player), FIGURE.size * 15, row)
 	var facts := VBoxContainer.new()
 	facts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(facts)
@@ -194,6 +346,18 @@ func _fill_panel() -> void:
 			["SPIKE %d · BLOCK %d cm" % [stats.spike_reach, stats.block_reach], 33]]:
 		_text(line[0], line[1], facts).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_hexagon(hex_values(stats), facts)
+
+
+func _image(texture: Texture2D, size: Vector2, to: Node) -> TextureRect:
+	var picture := TextureRect.new()
+	picture.texture = texture
+	picture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	picture.custom_minimum_size = size
+	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	to.add_child(picture)
+	return picture
 
 
 func _picture(id: int) -> AtlasTexture:

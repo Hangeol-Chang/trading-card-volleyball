@@ -31,6 +31,22 @@ func lineup() -> Array:
 	return spots
 
 
+# Turns the starting line-up; the default is one side-out of a match, which brings position 2 to serve.
+func turn(steps := 3) -> void:
+	setter = (setter + steps) % 4
+
+
+# A court player dragged onto position "to": the line-up turns so that they land there, but two middle
+# blockers change places.
+func drag(player: int, to: int) -> void:
+	var spots := lineup()
+	if Rules.ROLES[player] == "MB" and Rules.ROLES[spots[to]] == "MB":
+		if spots[to] != player:
+			swapped = not swapped
+	else:
+		turn((to - spots.find(player) + 4) % 4)
+
+
 # Puts the player in an equipped slot; a card already equipped is refused.
 func equip(player: int, kind: String, slot: int, card: String) -> void:
 	if card not in hands[player][kind]:
