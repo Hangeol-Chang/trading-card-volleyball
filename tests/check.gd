@@ -1,5 +1,6 @@
-# Run: godot --headless --fixed-fps 60 --path . -s tests/check.gd
-# Screenshots (need a window): godot --path . -s tests/check.gd -- <screenshot folder>
+# Fast (skips the many-match groups): godot --headless --fixed-fps 60 --path . -s tests/check.gd
+# Full, when rules or AI change and at epic end: godot --headless --fixed-fps 60 --path . -s tests/check.gd -- --full
+# Screenshots (need a window; scene and app checks only): godot --path . -s tests/check.gd -- <screenshot folder>
 extends SceneTree
 
 const Rules := preload("res://match.gd")
@@ -8,6 +9,9 @@ const SAVE := "user://team_check.json"
 const MATCHES := 500
 const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
+const GROUPS := ["rules", "kits", "matches", "cards", "punch", "lineups", "decks", "stats", "levels", "picks",
+		"peeking", "habits", "hands", "receive", "taps", "occlusion", "scene", "app"]
+const SLOW := ["matches", "decks", "stats", "levels", "picks", "peeking", "habits", "hands", "receive"]
 
 
 # the rules, noting every decision of both teams
@@ -39,27 +43,25 @@ func _expect(ok: bool, what: String) -> void:
 
 
 func _run() -> void:
-	await _check_rules()
-	_check_kits()
-	await _check_matches()
-	_check_cards()
-	_check_punch()
-	await _check_lineups()
-	await _check_decks()
-	await _check_stats()
-	await _check_levels()
-	await _check_picks()
-	await _check_peeking()
-	await _check_habits()
-	await _check_hands()
-	await _check_receive()
-	await _check_taps()
-	await _check_occlusion()
-	await _check_scene()
-	await _check_app()
-	_expect(scene_checked and occlusion_checked and cards_checked and app_checked, "scene checks ran to the end")  # a script error only aborts them
-	print("FAILED" if failed else "OK")
+	var full := "--full" in OS.get_cmdline_user_args()
+	var skipped := []
+	for group: String in GROUPS:
+		if not full and (group in SLOW or not _shot_args().is_empty() and group not in ["scene", "app"]):
+			skipped.append(group)
+		else:
+			await call("_check_" + group)
+	_expect((scene_checked or "scene" in skipped) and (occlusion_checked or "occlusion" in skipped)
+			and (cards_checked or "taps" in skipped) and (app_checked or "app" in skipped),
+			"scene checks ran to the end")  # a script error only aborts them
+	if skipped:
+		print("SKIPPED, not checked: ", ", ".join(skipped))
+	print("FAILED" if failed else "OK", " (%d groups skipped)" % skipped.size() if skipped else "")
 	quit(1 if failed else 0)
+
+
+# the user arguments that are not flags: the screenshot folder, if any
+func _shot_args() -> Array:
+	return Array(OS.get_cmdline_user_args()).filter(func(a): return not a.begins_with("--"))
 
 
 func _check_rules() -> void:
@@ -231,7 +233,7 @@ func _check_receiver(rally: Dictionary, events: Array, i: int) -> void:
 
 
 func _check_scene() -> void:
-	var shots := OS.get_cmdline_user_args()
+	var shots := _shot_args()
 	var main: Node = load("res://main.tscn").instantiate()
 	main.seed_value = 1
 	main.log_path = "user://decisions_check.csv"
@@ -1253,7 +1255,7 @@ func _check_point(before: Array, after: Array, winner: int) -> void:
 
 # the lobby leads to a match and the team screens, and back
 func _check_app() -> void:
-	var shots := OS.get_cmdline_user_args()
+	var shots := _shot_args()
 	Engine.time_scale = 1.0
 	DirAccess.remove_absolute(SAVE)
 	var app: Node = await _open_app()
@@ -1331,7 +1333,7 @@ func _restart(app: Node) -> Node:
 
 
 func _check_placement_screen(app: Node) -> void:
-	var shots := OS.get_cmdline_user_args()
+	var shots := _shot_args()
 	app.show_screen("lobby")  # out of the second match
 	await _press(app, "PLAYER\nPLACEMENT")
 	_expect("RIGHT FRONT\nS" in _buttons(app) and "RIGHT BACK\nMB 1\nSERVES FIRST" in _buttons(app),
@@ -1354,7 +1356,7 @@ func _check_placement_screen(app: Node) -> void:
 
 
 func _check_players_screen(app: Node) -> void:
-	var shots := OS.get_cmdline_user_args()
+	var shots := _shot_args()
 	await _press(app, "PLAYER\nMANAGEMENT")
 	for id in 5:
 		var name: String = app.PLAYERS[id]
@@ -1389,7 +1391,7 @@ func _check_players_screen(app: Node) -> void:
 
 
 func _check_deck_screen(app: Node) -> void:
-	var shots := OS.get_cmdline_user_args()
+	var shots := _shot_args()
 	await _press(app, "DECK\nEDIT")
 	var texts := func(): return app.page.find_children("*", "Label", true, false).filter(
 			func(l): return l.visible).map(func(l): return l.text)
