@@ -129,6 +129,79 @@ func _check_kits() -> void:
 						"%s: only the kit colours are exchanged, %s -> %s at %d,%d" % [pair[1], a, b, x, y])
 				count[pair[2] if main else pair[3]] += 1
 		_expect(count[pair[2]] > 100 and count[pair[3]] > 100, "%s: both colours exchanged %s" % [pair[1], count])
+	_check_motion_frames()
+
+
+# every frame of every motion is on all four sheets, painted in that kit, and unlike the frame before it
+func _check_motion_frames() -> void:
+	var main: GDScript = load("res://main.gd")
+	var kits := {"black_orange": ["26232b", "ff7a1a"], "orange_black": ["ff7a1a", "26232b"],
+			"white_skyblue": ["f4f2ee", "8ecdf2"], "skyblue_white": ["8ecdf2", "f4f2ee"]}
+	var size: int = main.FRAME
+	for kit: String in kits:
+		var sheet: Image = load("res://sprites/team_%s_sheet.png" % kit).get_image()
+		var rows: int = main.ROWS.size() * (1 + main.MOTIONS.size())
+		_expect(sheet.get_height() == rows * size, "%s: a row per view and motion" % kit)
+		for row in range(main.ROWS.size(), rows):
+			var motion: String = main.MOTIONS.keys()[row / main.ROWS.size() - 1]
+			var count: int = main.MOTIONS[motion]
+			_expect(count in [3, 4], "%s has 3 or 4 frames: %d" % [motion, count])
+			var before := PackedByteArray()
+			for col in count:
+				var cell := sheet.get_region(Rect2i(col * size, row * size, size, size))
+				var colours := {}
+				for y in size:
+					for x in size:
+						var c := cell.get_pixel(x, y)
+						if c.a > 0:
+							colours[c.to_html(false)] = colours.get(c.to_html(false), 0) + 1
+				var what := "%s %s frame %d" % [kit, motion, col]
+				_expect(colours.get(kits[kit][0], 0) > 10 and colours.get(kits[kit][1], 0) > 0, "%s is in the kit: %s" % [what, colours])
+				_expect("b9b4c2" not in colours and "8d879b" not in colours, what + " has no unpainted pixels")
+				_expect(cell.get_data() != before, what + " differs from the frame before")
+				before = cell.get_data()
+
+
+# the frame a serve or spike is hit: the contact frame shows, and a hand of it is under the ball
+func _check_contact(main: Node) -> void:
+	var action: String = main.touch.action
+	var p: AnimatedSprite3D = main._player(main.touch.team, main.touch.player)
+	var cue: Array = main.SWING[action][0]
+	_expect(p.animation == "%s_%s" % [cue[1], p.get_meta("side")] and p.frame == cue[2],
+			"%s: the contact frame at the hit, not %s %d" % [action, p.animation, p.frame])
+	var cam := root.get_camera_3d()  # where the ball shows on the hitter's billboard, from the feet, in pixels
+	var feet := cam.to_local(Vector3(p.position.x, main.JUMP[action], p.position.z))
+	var spot := cam.to_local(main.contact)
+	var at: Vector2 = (Vector2(spot.x, spot.y) * (feet.z / spot.z) - Vector2(feet.x, feet.y)) / main.PIXEL_SIZE
+	var frame: AtlasTexture = p.sprite_frames.get_frame_texture(p.animation, p.frame)
+	var sheet: Image = frame.atlas.get_image()
+	var centre: Vector2 = main.PIVOT + Vector2(at.x, -at.y)
+	var radius: float = main.BALL_SIZE / main.PIXEL_SIZE / 2
+	var covered := 0  # bare skin under the ball, above the head: the hand
+	for y in 12:
+		for x in main.FRAME:
+			if Vector2(x + 0.5, y + 0.5).distance_to(centre) <= radius \
+					and sheet.get_pixel(int(frame.region.position.x) + x, int(frame.region.position.y) + y).to_html(false) == "f4c29a":
+				covered += 1
+	_expect(covered >= 3, "%s: the hand is on the ball, %d pixels under it at %s" % [action, covered, centre])
+	_expect(at.x * Rules.side(main.touch.team) > 0, "%s: on the right hand's side %s" % [action, at])
+
+
+# REQ-01, 02: a swing's frames show in order, all of them; "swings" holds the run under way per player
+func _check_swing(main: Node, p: AnimatedSprite3D, swings: Dictionary, done: Dictionary) -> void:
+	var motion: String = p.animation.get_slice("_", 0)
+	var run: Dictionary = swings.get(p, {})
+	if run and run.motion != motion:
+		_expect(run.frames == range(main.MOTIONS[run.motion]), "%s frames play in order: %s" % [run.motion, run.frames])
+		done[run.motion] = done.get(run.motion, 0) + 1
+		swings.erase(p)
+		run = {}
+	if motion in main.MOTIONS:
+		if run.is_empty():
+			run = {"motion": motion, "frames": []}
+			swings[p] = run
+		if run.frames.is_empty() or run.frames[-1] != p.frame:
+			run.frames.append(p.frame)
 
 
 func _check_matches() -> void:
@@ -273,6 +346,8 @@ func _check_scene() -> void:
 	var impacts := {}   # action -> hard hits felt
 	var waves := []      # [strength, pixels across] of each hard hit
 	var trails := 0      # frames with a trail behind the ball
+	var swings := {}     # player -> the motion under way and its frames so far
+	var swung := {}      # motion -> whole runs seen
 	var bounces := 0
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
@@ -362,12 +437,14 @@ func _check_scene() -> void:
 			var at := Vector2(spot.x, spot.y) * (feet.z / spot.z) - Vector2(feet.x, feet.y)
 			if p.get_parent() != main:  # a near player is drawn pulled: compare at the true distance
 				at /= p.get_parent().scale.x
-			var x: float = -at.x * Rules.side(main.touch.team)  # to the server's own hitting side
+			var x: float = at.x * Rules.side(main.touch.team)  # to the server's own hitting side
 			_expect(x > 0.2 and x < 0.8 and at.y > 1.7 and at.y < 2.5,
 					"the ball is on the raised hand at the hit: %s" % at)
 			serving = {}
 			serves += 1
 		if action != current and shots.is_empty():
+			if action in ["serve", "attack"]:
+				_check_contact(main)
 			if current == "serve":
 				setters += int(_check_setter(main, hit))
 			if current in ["serve", "attack", "block"] and hit.event.to.y < 0.5:
@@ -458,6 +535,7 @@ func _check_scene() -> void:
 							_expect(maxf(run[0], run[-1]) < 0.5 * run.max(), "a run speeds up and slows down: %s" % [run])
 						steps.erase(p)
 				last[p] = p.position
+				_check_swing(main, p, swings, swung)
 		for p in main.players.slice(0, 5):  # a raised arm, about 2.1 m up a billboard leaning at 60 degrees
 			var top: float = p.global_position.z - 35 * p.pixel_size * p.global_basis.get_scale().y * sin(deg_to_rad(60))
 			_expect(not p.visible or top > 0, "near team stays in front of the net")
@@ -487,6 +565,8 @@ func _check_scene() -> void:
 		for what in ["received", "dug", "ran up"]:
 			_expect(not shots.is_empty() or approach.get("%s %d" % [what, team], 0) > 0,
 					"%s was measured for team %d: %s" % [what, team, approach])
+	_expect(not shots.is_empty() or swung.get("serve", 0) > 10 and swung.get("spike", 0) > 10,
+			"serve and spike swings were measured: %s" % [swung])
 	_expect(spin.size() == main.ball.hframes, "the ball spins: saw frames %s" % [spin.keys()])
 	_expect(main.ball.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST, "a pixel ball")
 	_expect(not shots.is_empty() or runs > 100, "runs were measured: %d" % runs)
@@ -1214,6 +1294,9 @@ func _check_chase(main: Node, hit: Dictionary) -> void:
 func _check_touch(main: Node, now: Dictionary, before: Dictionary, still: Dictionary) -> void:
 	var p: AnimatedSprite3D = main._player(now.team, now.player)
 	var spot := Vector2(now.at.x, now.at.z + Rules.side(now.team) * 0.3)
+	if now.action in ["serve", "attack"]:  # beside it, the hitting hand on it: see _check_contact
+		spot.x = p.position.x
+		_expect(absf(p.position.x - now.at.x) < 1.1, "%s: toucher is beside the ball: %s" % [now.action, p.position])
 	_expect(Vector2(p.position.x, p.position.z).distance_to(spot) < 0.05, "%s: toucher is under the ball" % now.action)
 	if now.action == "serve" or before.action in ["serve", "receive", "set"]:
 		_expect(still.get(p, 0) >= 12, "%s: toucher waits 0.2 s, waited %d frames %s" % [now.action, still.get(p, 0), now])

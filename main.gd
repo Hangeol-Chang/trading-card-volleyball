@@ -11,11 +11,13 @@ const SHEETS := [
 const SIDES: Array[String] = ["back", "front"]  # per team: the near team is seen from behind
 const ROWS: Array[String] = ["front", "back"]   # sheet row order
 const POSES: Array[String] = ["idle", "ready", "block", "backswing"]  # sheet columns
+# frames of each motion; below the two rows of poses, a front and a back row per motion, one column per frame
+const MOTIONS := {"serve": 4, "spike": 4}
 const FRAME := 48
 const PIVOT := Vector2(24, 44)  # feet, from long_rig.json
 const PIXEL_SIZE := 0.06        # 30 px mannequin is about 1.8 m
 const NAMES: Array[String] = ["HOME", "AWAY"]
-const TOUCH_POSE := {"serve": "backswing", "receive": "ready", "set": "block", "attack": "backswing", "block": "block"}
+const TOUCH_POSE := {"receive": "ready", "set": "block", "block": "block"}
 const FLIGHT := {"serve": [1.2, 1.5], "receive": [1.0, 2.0], "set": [0.9, 1.5], "attack": [0.5, 0.0],
 		"block": [0.7, 0.8]}  # seconds, arc height
 const JUMP := {"serve": 0.6, "set": 0.5, "attack": 0.9, "block": 0.8}
@@ -23,7 +25,13 @@ const JUMP_TIME := 0.3  # seconds up, and the same down
 const APPROACH := 0.6  # metres a server steps in while the toss is in the air
 const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, toward the net
 const TOSS := [1.1, 1.5]  # seconds, arc height
-const HAND := Vector2(0.5, 2.1)  # a server's raised hand on the billboard: sideways and up from the feet
+const HIT := Vector2(8, 37) * PIXEL_SIZE  # the ball on a swing's contact frame: to the hitting side, up from the feet
+# a touch's swing from its contact on, as cues: [seconds into the ball's flight, animation, frame]
+const SWING := {
+	"serve": [[0.0, "serve", 2], [0.1, "serve", 3], [0.45, "idle", 0]],
+	"attack": [[0.0, "spike", 1], [0.1, "spike", 2], [JUMP_TIME, "spike", 3], [0.48, "idle", 0]],
+}
+const SWING_LEAD := 0.08  # seconds the contact frame shows before the ball arrives
 const SERVE_HEIGHT := 3.3  # metres, where the ball is when the hand meets it
 const SETTING := Vector2(0.75, 1.45)  # the setter's spot: to the team's own right, from the net
 const BOUNCES := [Vector2(1.2, 0.6), Vector2(0.55, 0.4), Vector2(0.2, 0.25)]  # height, seconds
@@ -165,7 +173,7 @@ var playing := {}         # the rally on screen
 var shown := 0            # its touches already played
 var takeoff := Vector3.ZERO  # where the server leaves the floor, once the ball is held
 var held := Vector3.ZERO
-var contact := Vector3.ZERO  # where the server's hand meets the ball
+var contact := Vector3.ZERO  # where the server's or spiker's hand meets the ball
 var heading := Vector3.ZERO  # the last flight's floor velocity, m/s
 var over := false           # the result is up, a tap closes the match
 var burst: ColorRect        # soft shockwave at a hard hit
@@ -270,14 +278,21 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 		var seconds: float = flight[0]
 		if toucher and toucher.position.y > 0 and next.action != "block":
 			seconds += AIRBORNE  # they must land before they can run
-		var from: Vector3 = contact if shown == 0 else e.at
+		var from: Vector3 = contact if action in SWING else e.at
+		var swings := {}
+		if action in SWING:
+			swings[_toucher(e)] = SWING[action]
 		var moves := _moves(rally, e, next)
+		var to: Vector3 = e.to
+		if next and next.action == "attack":  # the set ends on the spiker's hand
+			to = contact
+			swings[toucher] = _wind_up(next.action, seconds)
 		if not next and e.to.y < 0.5:  # heading for the floor
 			_chase(moves, e.to, seconds)
-		heading = Vector3(e.to.x - from.x, 0, e.to.z - from.z) / seconds * BOUNCE_KEEP
+		heading = Vector3(to.x - from.x, 0, to.z - from.z) / seconds * BOUNCE_KEEP
 		shown += 1
-		pick = await _fly(from, e.to, seconds, _arc(from, e.to, flight[1]), moves, toucher,
-				options if shown == events.size() else [], hit_strength(e, game.stats[e.team][e.player]))
+		pick = await _fly(from, to, seconds, _arc(from, to, flight[1]), moves, toucher,
+				options if shown == events.size() else [], hit_strength(e, game.stats[e.team][e.player]), swings)
 	return pick
 
 
@@ -316,13 +331,14 @@ func _prepare_serve(rally: Dictionary, serve: Dictionary) -> void:
 	var side := Rules.side(serve.team)
 	var moves := _moves(rally, {}, serve)
 	takeoff = moves[server]  # behind the end line, already at jump height
+	takeoff.x -= side * 2 * HIT.x  # to the side, so the right hand meets the ball on the same path
 	var ready := Vector3(takeoff.x, 0, takeoff.z + side * APPROACH)
 	moves[server] = ready
 	held = ready + Vector3(side * HOLD.x, HOLD.y, -side * HOLD.z)
 	# The point SERVE_HEIGHT up on the camera's line of sight to the raised hand. The rules' own point
 	# (2.8 m up, straight ahead of the server) shows at the server's chest on this camera.
 	var cam := get_viewport().get_camera_3d()
-	var hand := takeoff + cam.basis.x * (-side * HAND.x) + cam.basis.y * HAND.y
+	var hand := takeoff + _reach(serve.team)
 	contact = cam.position.lerp(hand, (cam.position.y - SERVE_HEIGHT) / (cam.position.y - hand.y))
 	ball.visible = false
 	await _fly(held, held, 1.6, 0.0, moves, server)
@@ -336,13 +352,13 @@ func _toss() -> void:
 	var serve: Dictionary = playing.events[0]
 	var server := _toucher(serve)
 	action = "toss"
-	server.animation = "backswing_" + server.get_meta("side")
 	var moves := {server: takeoff}
 	var team: int = 1 - serve.team
 	for spot in 4:  # the receivers take the places of their card before the ball is hit
 		var id: int = playing.lineup[team][spot]
 		moves[_player(team, id)] = Rules.receive_spot(team, spot, id, serve.formation)
-	await _fly(held, contact, TOSS[0], TOSS[1], moves, server)
+	await _fly(held, contact, TOSS[0], TOSS[1], moves, server, [], 0.0,
+			{server: [[0.0, "serve", 0]] + _wind_up("serve", TOSS[0])})
 
 
 # shows the cards until one is tapped or DECIDE real seconds pass
@@ -735,7 +751,8 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 			var p := _player(1 - now.team, id)
 			moves[p] = p.position
 			poses[p] = "block"
-		poses[_player(now.team, now.player)] = TOUCH_POSE[now.action]
+		if now.action in TOUCH_POSE:  # the others swing, see _fly
+			poses[_player(now.team, now.player)] = TOUCH_POSE[now.action]
 		for id in now.get("defence", {}):  # move to what they expect
 			moves[_player(1 - now.team, id)] = now.defence[id]
 		if now.action == "serve":  # the receiving setter goes to the net once it is hit
@@ -746,7 +763,7 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 		if next.action != "block":  # a blocker is already up there
 			moves[p] = Vector3(next.at.x, JUMP.get(next.action, 0.0), next.at.z + side * 0.3)
 		if next.action == "attack":
-			poses[p] = "backswing"
+			moves[p].x = _meet_spike(next)
 			var other: int = 1 - next.team
 			for i in next.blockers.size():
 				var blocker := _player(other, next.blockers[i])
@@ -758,6 +775,38 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 	for p: AnimatedSprite3D in poses:
 		p.animation = "%s_%s" % [poses[p], p.get_meta("side")]
 	return moves
+
+
+# from the feet to the ball on a contact frame, on the billboard; both sides swing with the right hand
+func _reach(team: int) -> Vector3:
+	var cam := get_viewport().get_camera_3d()
+	return cam.basis.x * (Rules.side(team) * HIT.x) + cam.basis.y * HIT.y
+
+
+# Sets "contact" for a spike: straight above the rules' spot on the floor, as high as it must be to show on
+# the raised hand. Returns the x the spiker jumps at for that.
+func _meet_spike(event: Dictionary) -> float:
+	var cam := get_viewport().get_camera_3d()  # at x = 0
+	var reach := _reach(event.team)
+	var at: Vector3 = event.at
+	var hand := Vector3(0, JUMP.attack, at.z + Rules.side(event.team) * 0.3) + reach
+	var along := (cam.position.z - at.z) / (cam.position.z - hand.z)  # camera to ball, as a share of camera to hand
+	contact = Vector3(at.x, lerpf(cam.position.y, hand.y, along), at.z)
+	return at.x / along - reach.x
+
+
+# the frame before the contact as the player leaves the floor, then the contact frame as the ball arrives
+func _wind_up(action: String, seconds: float) -> Array:
+	var hit: Array = SWING[action][0]
+	return [[seconds - JUMP_TIME, hit[1], hit[2] - 1], [seconds - SWING_LEAD, hit[1], hit[2]]]
+
+
+# shows the last cue that is due; before the first one the player keeps their pose
+func _swing(p: AnimatedSprite3D, cues: Array, time: float) -> void:
+	var due := cues.filter(func(cue): return cue[0] <= time)
+	if due:
+		p.animation = "%s_%s" % [due[-1][1], p.get_meta("side")]
+		p.frame = due[-1][2]
 
 
 # Sends the nearest standing player on the side the ball is falling toward after it, too late.
@@ -778,7 +827,7 @@ func _chase(moves: Dictionary, spot: Vector3, seconds: float) -> void:
 
 
 func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary,
-		toucher: AnimatedSprite3D = null, options := [], punch := 0.0) -> int:
+		toucher: AnimatedSprite3D = null, options := [], punch := 0.0, swings := {}) -> int:
 	var start := {}
 	var runs := {}
 	for p in moves:
@@ -797,6 +846,8 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 			if start[p] != moves[p]:  # else stay as is, on the floor or held in the air
 				at.y = _height(start[p].y, moves[p].y, t * seconds, seconds)
 			p.position = at
+		for p: AnimatedSprite3D in swings:
+			_swing(p, swings[p], t * seconds)
 		_place_shadows()
 		_hide_ball()
 		for i in ghosts.size():
@@ -807,6 +858,8 @@ func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Diction
 			ghost.frame = ball.frame
 			ghost.no_depth_test = ball.no_depth_test
 			ghost.render_priority = ball.render_priority
+	for p: AnimatedSprite3D in swings:  # now: a hit's freeze holds the flight before its first step
+		_swing(p, swings[p], 0.0)
 	var tween := create_tween()
 	tween.tween_method(step, 0.0, 1.0, seconds)
 	var pick := -1
@@ -997,13 +1050,23 @@ func _build_frames(sheet: Texture2D) -> SpriteFrames:
 	var frames := SpriteFrames.new()
 	for row in ROWS.size():
 		for col in POSES.size():
-			var tex := AtlasTexture.new()
-			tex.atlas = sheet
-			tex.region = Rect2(Vector2(col, row) * FRAME, Vector2(FRAME, FRAME))
 			var anim := "%s_%s" % [POSES[col], ROWS[row]]
 			frames.add_animation(anim)
-			frames.add_frame(anim, tex)
+			frames.add_frame(anim, _cell(sheet, col, row))
+		for i in MOTIONS.size():
+			var motion: String = MOTIONS.keys()[i]
+			var anim := "%s_%s" % [motion, ROWS[row]]
+			frames.add_animation(anim)
+			for col in MOTIONS[motion]:
+				frames.add_frame(anim, _cell(sheet, col, ROWS.size() * (i + 1) + row))
 	return frames
+
+
+func _cell(sheet: Texture2D, col: int, row: int) -> AtlasTexture:
+	var tex := AtlasTexture.new()
+	tex.atlas = sheet
+	tex.region = Rect2(Vector2(col, row) * FRAME, Vector2(FRAME, FRAME))
+	return tex
 
 
 func _build_ball() -> void:
