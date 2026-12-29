@@ -513,6 +513,18 @@ func _check_cards() -> void:
 						"%s: one arrow on the court per defender: %s" % [expect, moves])
 				_expect(str(moves) not in pictures, "%s: its own picture" % expect)
 				pictures.append(str(moves))
+	for lineup: Array in [[0, 1, 2, 3], [1, 2, 3, 0], [2, 3, 0, 1], [3, 0, 1, 2]]:  # each receive card its own arrangement
+		var tips := []
+		for formation: String in Rules.FORMATIONS:
+			var moves: Array = main.receive_moves(lineup, formation)
+			_expect(moves.size() == 4 and moves.all(func(m): return main.DIAGRAM.has_point(m[0]) and main.DIAGRAM.has_point(m[1])),
+					"%s: the four players are on the court: %s" % [formation, moves])
+			for spot in 4:
+				var moved: float = moves[spot][0].distance_to(moves[spot][1])
+				_expect(lineup[spot] != Rules.SETTER or moved == 0, "%s: the setter stays: %s" % [formation, moves[spot]])
+			_expect(moves.any(func(m): return m[0].distance_to(m[1]) > 30), "%s: someone moves: %s" % [formation, moves])
+			tips.append(moves.map(func(m): return m[1]))
+		_expect(tips[0] != tips[1], "forward and back differ: %s" % [tips])
 	var lanes := []
 	for lane: String in Rules.LANES:
 		for count in [1, 2]:

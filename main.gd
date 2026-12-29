@@ -302,8 +302,8 @@ func _decide(options: Array) -> int:
 				_add_diagram(button, BOTH_HALVES, _draw_attack.bind(button, options[i].id, attack_path(asked_at, options[i].id)))
 			"block":
 				_add_diagram(button, NEAR_HALF, _draw_block.bind(button, options[i].style, block_marks(options[i])))
-			"receive":  # shortcut: an empty court until the receive pictures (epic-card-design story 4)
-				_add_diagram(button, NEAR_HALF, func(): pass)
+			"receive":
+				_add_diagram(button, DIG_HALF, _draw_dig.bind(button, receive_moves(asked_lineup, options[i].id)))
 		button.pressed.connect(func(): choice = i)
 		cards.add_child(button)
 	cards.get_parent().visible = true
@@ -417,6 +417,17 @@ static func dig_moves(lineup: Array, card: Dictionary) -> Array:
 			var to: Vector3 = card.spots[lineup[spot]]
 			var tip := from.lerp(Vector2(to.x, to.z), DIG_STRETCH)
 			moves.append(PackedVector2Array([_on_diagram(from.x, from.y, DIG_HALF), _on_diagram(tip.x, tip.y, DIG_HALF)]))
+	return moves
+
+
+# A receive card's moves: [where each player waits now, arrow tip toward their place by the card].
+# The setter does not receive, so their two points are the same and no arrow shows.
+static func receive_moves(lineup: Array, formation: String) -> Array:
+	var moves := []
+	for spot in 4:
+		var from := Rules.receive_spot(0, spot, lineup[spot])
+		var tip := from.lerp(Rules.receive_spot(0, spot, lineup[spot], formation), DIG_STRETCH)
+		moves.append(PackedVector2Array([_on_diagram(from.x, from.z, DIG_HALF), _on_diagram(tip.x, tip.z, DIG_HALF)]))
 	return moves
 
 
