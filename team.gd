@@ -1,4 +1,5 @@
-# The player's saved team setup: the starting line-up, the libero, the equipped cards and the deck.
+# The player's saved setup: the starting line-up, the libero, the equipped cards, the deck and the level
+# of the opponent.
 extends RefCounted
 
 const Rules := preload("res://match.gd")
@@ -11,6 +12,7 @@ var swapped := false        # the middle blockers have changed places
 var libero := true
 var hands: Array = Rules.HANDS.duplicate(true)
 var deck: Dictionary = default_deck()
+var level := "normal"
 
 
 static func default_deck() -> Dictionary:
@@ -49,13 +51,14 @@ func toggle(kind: String, card: String) -> String:
 	return ""
 
 
-# gives the home team of a match this setup
+# gives a match this setup: the home team and the away team's level
 func apply(game: Rules) -> void:
 	game.lineup[0] = lineup()
 	game.rotation[0] = lineup()
 	game.libero[0] = libero
 	game.hands[0] = hands.duplicate(true)
 	game.decks[0] = deck.duplicate(true)
+	game.level = level
 
 
 func save(path: String) -> void:
@@ -64,18 +67,23 @@ func save(path: String) -> void:
 		push_warning("team save: %s" % error_string(FileAccess.get_open_error()))
 		return
 	file.store_string(JSON.stringify({"setter": setter, "swapped": swapped, "libero": libero,
-			"hands": hands, "deck": deck}))
+			"hands": hands, "deck": deck, "level": level}))
 	file.close()
 	var error := DirAccess.rename_absolute(path + ".tmp", path)  # a half-written save never replaces a good one
 	if error:
 		push_warning("team save: %s" % error_string(error))
 
 
-# the saved setup, or the default one if the save is missing, unreadable or breaks a rule
+# the saved setup, or the default one if the save is missing, unreadable or breaks a rule. The level is
+# read on its own: a bad one does not cost the team, nor the other way round.
 static func load_from(path: String) -> RefCounted:
 	var team: RefCounted = new()
 	var json := JSON.new()  # unlike JSON.parse_string, quiet about a broken file
-	if not FileAccess.file_exists(path) or json.parse(FileAccess.get_file_as_string(path)) != OK or not _valid(json.data):
+	if not FileAccess.file_exists(path) or json.parse(FileAccess.get_file_as_string(path)) != OK:
+		return team
+	if json.data is Dictionary and json.data.get("level") in Rules.LEVELS:
+		team.level = json.data.level
+	if not _valid(json.data):
 		return team
 	var data: Dictionary = json.data
 	team.setter = int(data.setter)

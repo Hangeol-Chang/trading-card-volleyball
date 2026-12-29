@@ -66,6 +66,11 @@ func _fill() -> void:
 		box.alignment = BoxContainer.ALIGNMENT_CENTER
 		_text("TRADING CARD\nVOLLEYBALL", 96)
 		_button("MATCH START", show_screen.bind("match"))
+		var levels := _grid(Rules.LEVELS.size())
+		for key: String in Rules.LEVELS:
+			var level := _button(key.to_upper(), _change.bind(func(): team.level = key), levels)
+			level.toggle_mode = true
+			level.button_pressed = key == team.level
 		for key: String in ["deck", "placement", "players"]:
 			_button({"deck": "DECK EDIT", "placement": "PLAYER PLACEMENT", "players": "PLAYER MANAGEMENT"}[key],
 					show_screen.bind(key))

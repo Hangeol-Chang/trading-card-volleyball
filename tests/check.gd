@@ -6,7 +6,20 @@ const Rules := preload("res://match.gd")
 const Team := preload("res://team.gd")
 const SAVE := "user://team_check.json"
 const MATCHES := 500
+const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
+
+
+# the rules, noting every decision of both teams
+class Spy extends Rules:
+	var picks := []  # [touches so far, team, kind, the card, the cards offered]
+
+	func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: Dictionary,
+			value: Callable) -> Dictionary:
+		var at: int = rally.events.size()
+		var card: Dictionary = await super(rally, team, kind, cards, pending, value)
+		picks.append([at, team, kind, card, cards])
+		return card
 
 var failed := false
 var scene_checked := false
@@ -34,6 +47,9 @@ func _run() -> void:
 	await _check_lineups()
 	await _check_decks()
 	await _check_stats()
+	await _check_levels()
+	await _check_picks()
+	await _check_peeking()
 	await _check_hands()
 	await _check_receive()
 	await _check_taps()
@@ -649,6 +665,144 @@ func _check_stats() -> void:
 	_expect(kills[0] > kills[1], "power wins points: %s" % [kills])
 
 
+# the away stats sit below, at and above the home stats, and the home team wins less as the level rises
+func _check_levels() -> void:
+	var wins := []
+	for level: String in ["easy", "normal", "hard"]:
+		var g := Rules.new()
+		g.level = "hard"
+		g.level = level  # changing it again does not add up
+		for id in 5:
+			for key: String in Rules.STATS[id]:
+				var gap: int = g.stats[1][id][key] - g.stats[0][id][key]
+				var wanted: int = 0 if key in ["height", "weight"] else {"easy": -10, "normal": 0, "hard": 10}[level]
+				_expect(gap == wanted, "%s: away %s is %d from home" % [level, key, gap])
+		var count := 0
+		for n in LEVEL_MATCHES:
+			g = Rules.new()
+			g.level = level
+			g.rng.seed = n
+			while g.winner < 0:
+				await g.play_rally()
+			count += int(g.winner == 0)
+		wins.append(count)
+	print("home wins of %d on easy, normal, hard: %s" % [LEVEL_MATCHES, wins])
+	_expect(wins[0] > wins[1] and wins[1] > wins[2], "the home team wins less as the level rises: %s" % [wins])
+
+
+# the away team's picks in fixed situations: even on easy, leaning to the better card above it
+func _check_picks() -> void:
+	for level: String in ["easy", "normal", "hard"]:
+		# receive: against a server with no short serve, standing back is the better card
+		var received := {"forward": 0, "back": 0}
+		# dig: the home hitters only tip, so expecting a tip is the better card
+		var dug := {}
+		var dig_offers := {}
+		# set: one away attacker is far better than the others
+		var sets := {}
+		var set_offers := {}
+		# attack: the block-out card is worse than the other two
+		var attacks := {"straight": 0, "cross": 0, "blockout": 0}
+		var reached := 0  # blocks on a side the home team can set to
+		var blocks := 0
+		for n in 1500:
+			var g := Spy.new()
+			g.level = level
+			g.rng.seed = n
+			for p in 4:
+				g.hands[0][p] = {"serve": ["safe", "float", "power"], "attack": ["feint", "roll", "feint"]}
+				g.hands[1][p].attack = ["straight", "cross", "blockout"]
+			for key: String in Rules.SCALE:
+				g.stats[1][3][key] = 1000
+			await g.play_rally()
+			for i in g.picks.size():
+				var pick: Array = g.picks[i]
+				if pick[1] != 1:
+					continue
+				var id: String = pick[3].id
+				match pick[2]:
+					"receive":
+						received[id] += 1
+					"dig":
+						dug[id] = dug.get(id, 0) + 1
+						for card: Dictionary in pick[4]:
+							dig_offers[card.id] = dig_offers.get(card.id, 0) + 1
+					"set":
+						for card: Dictionary in pick[4]:
+							set_offers[card.attacker] = set_offers.get(card.attacker, 0) + 1
+						sets[pick[3].attacker] = sets.get(pick[3].attacker, 0) + 1
+					"attack":
+						if pick[4].size() == 3:  # not a quick
+							attacks[id] += 1
+					"block":
+						var x: Array = g.picks[i + 1][4].map(func(s): return Rules.lane(s.x))  # the home sets
+						reached += int(pick[3].lane in x)
+						blocks += 1
+		var share := func(of: Dictionary, offers: Dictionary, key): return float(of.get(key, 0)) / offers[key]
+		var forward: float = float(received.forward) / (received.forward + received.back)
+		var tip: float = share.call(dug, dig_offers, "feint")
+		var other_dig: float = share.call(dug, dig_offers, "straight")
+		var star: float = share.call(sets, set_offers, 3)
+		var mate: float = share.call(sets, set_offers, 2)
+		if level == "easy":
+			_expect(absf(forward - 0.5) < 0.05 and absf(tip - 1.0 / 3) < 0.05 and absf(other_dig - 1.0 / 3) < 0.05
+					and absf(star - mate) < 0.06, "easy picks evenly: %f %f %f %f %f" % [forward, tip, other_dig, star, mate])
+			for id: String in attacks:
+				_expect(absf(float(attacks[id]) / (attacks.straight + attacks.cross + attacks.blockout) - 1.0 / 3) < 0.05,
+						"easy attacks evenly: %s" % [attacks])
+		else:
+			_expect(forward < 0.3 and tip > other_dig + 0.2 and star > mate + 0.2
+					and mini(attacks.straight, attacks.cross) > 2 * attacks.blockout and attacks.blockout > 0,
+					"%s favours the better card: %f %f %f %f %f %s" % [level, forward, tip, other_dig, star, mate, attacks])
+		var on_target := float(reached) / blocks
+		print(level, " blocks where a set can go: ", on_target)
+		_expect(on_target < 0.75 if level == "easy" else on_target > 0.8, "%s blocks where a set can go: %f" % [level, on_target])
+
+	# serve: the safe serve wins more points than the power serve, which misses far more than it aces
+	var served := {}
+	for n in 1500:
+		var g := Rules.new()
+		g.server = 1
+		g.rng.seed = n
+		g.hands[1][0].serve = ["power", "float", "safe"]
+		var id: String = (await g.play_rally()).events[0].card
+		served[id] = served.get(id, 0) + 1
+	_expect(served.safe > 2 * served.power and served.size() == 3,
+			"the better serve comes more often: %s" % [served])
+
+
+# with the same seed, another home pick on a touch leaves the away pick of that touch as it was
+func _check_peeking() -> void:
+	var tried := {}  # home kinds answered by the away team on the same touch
+	for level: String in ["normal", "hard"]:
+		for n in 40:
+			for turn in 12:  # the decision the second run changes
+				var runs := []
+				for change: bool in [false, true]:
+					var g := Spy.new()
+					g.level = level
+					g.rng.seed = n
+					g.server = n % 2
+					var asked := [0]
+					g.chooser = func(_kind, cards, _pending, _rally, _fallback):
+						asked[0] += 1
+						return cards.size() - 1 if change and asked[0] == turn + 1 else 0
+					await g.play_rally()
+					runs.append(g.picks)
+				var home: Array = runs[0].filter(func(p): return p[1] == 0 and p[4].size() > 1)
+				if turn >= home.size():
+					break
+				var at: int = home[turn][0]
+				var away := func(picks): return picks.filter(func(p): return p[1] == 1 and p[0] == at).map(
+						func(p): return [p[2], p[3].id, p[3].get("attacker")])
+				var before: Array = away.call(runs[0])
+				_expect(before == away.call(runs[1]), "%s: the away pick ignores the home %s: %s %s"
+						% [level, home[turn][2], before, away.call(runs[1])])
+				if not before.is_empty():
+					tried[home[turn][2]] = true
+	_expect(tried.size() == 6, "every home card is tried against the away pick: %s" % [tried.keys()])
+
+
 # a player is offered only their own equipped cards that fit the set
 func _check_hands() -> void:
 	var fresh := Rules.new()
@@ -1000,8 +1154,18 @@ func _check_app() -> void:
 	DirAccess.remove_absolute(SAVE)
 	var app: Node = await _open_app()
 	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
-	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "DECK EDIT", "PLAYER PLACEMENT",
-			"PLAYER MANAGEMENT"], "four lobby buttons: %s" % [_buttons(app)])
+	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD", "DECK EDIT",
+			"PLAYER PLACEMENT", "PLAYER MANAGEMENT"], "lobby buttons: %s" % [_buttons(app)])
+	var marked := func(): return app.page.find_children("*", "Button", true, false).filter(
+			func(b): return b.button_pressed).map(func(b): return b.text)
+	_expect(marked.call() == ["NORMAL"], "normal is marked at first: %s" % [marked.call()])
+	for level: String in ["EASY", "HARD", "HARD"]:  # picking the marked one again keeps it
+		await _press(app, level)
+		_expect(marked.call() == [level], "the picked level is marked: %s" % [marked.call()])
+	app = await _restart(app)
+	marked = func(): return app.page.find_children("*", "Button", true, false).filter(
+			func(b): return b.button_pressed).map(func(b): return b.text)
+	_expect(marked.call() == ["HARD"], "the level is marked after a restart: %s" % [marked.call()])
 	if not shots.is_empty():
 		await _shot(shots[0], "lobby")
 	for entry: Array in [["DECK EDIT", "deck"], ["PLAYER PLACEMENT", "placement"], ["PLAYER MANAGEMENT", "players"]]:
@@ -1016,6 +1180,8 @@ func _check_app() -> void:
 		await _press(app, "MATCH START")
 		var court: Node = app.court
 		_expect(court.game.points == [0, 0] and court.game.sets == [0, 0], "a new match starts at 0-0")
+		_expect(court.game.level == "hard" and court.game.stats[1][0].power == Rules.STATS[0].power + 10
+				and court.game.stats[0] == Rules.STATS, "the match uses the picked level")
 		if n == 1:
 			break
 		court.log_path = "user://decisions_check.csv"
@@ -1208,7 +1374,7 @@ func _check_lineups() -> void:
 	DirAccess.remove_absolute(SAVE)
 	var fresh := Team.load_from(SAVE)
 	_expect(fresh.lineup() == [0, 1, 2, 3] and fresh.libero and fresh.hands == Rules.HANDS
-			and fresh.deck == Team.default_deck(), "no save: the default setup")
+			and fresh.deck == Team.default_deck() and fresh.level == "normal", "no save: the default setup")
 	var team := Team.new()
 	team.setter = 3
 	team.equip(0, "serve", 0, "safe")
@@ -1217,6 +1383,26 @@ func _check_lineups() -> void:
 	var back := Team.load_from(SAVE)
 	_expect(back.setter == 3 and back.hands == team.hands and back.deck == team.deck, "a save loads as it was")
 	var good: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
+	for level: Variant in [null, "", "HARD", "insane", 2, ["hard"]]:  # null: a save from before levels
+		var data := good.duplicate(true)
+		if level == null:
+			data.erase("level")
+		else:
+			data.level = level
+		var file := FileAccess.open(SAVE, FileAccess.WRITE)
+		file.store_string(JSON.stringify(data))
+		file.close()
+		var loaded := Team.load_from(SAVE)
+		_expect(loaded.level == "normal" and loaded.setter == 3 and loaded.hands == team.hands and loaded.deck == team.deck,
+				"a save without a usable level is normal and keeps the team: %s" % [level])
+	var broken := good.duplicate(true)
+	broken.level = "hard"
+	broken.setter = 9
+	var out := FileAccess.open(SAVE, FileAccess.WRITE)
+	out.store_string(JSON.stringify(broken))
+	out.close()
+	_expect(Team.load_from(SAVE).level == "hard" and Team.load_from(SAVE).setter == Rules.SETTER,
+			"a broken team keeps its readable level")
 	var bad := ["", "{", "[]", "null"]
 	for change: Callable in [func(d): d.setter = 4, func(d): d.setter = 1.5, func(d): d.setter = "1",
 			func(d): d.libero = 1, func(d): d.erase("deck"), func(d): d.hands.pop_back(),

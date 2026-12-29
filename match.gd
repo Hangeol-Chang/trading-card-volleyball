@@ -60,7 +60,12 @@ const DEFENCES := {"cross": ["cross", "cut"], "straight": ["straight"], "feint":
 		"deep": ["long", "seam"]}
 const LANES := {"left": -2.5, "middle": 0.0, "right": 2.5}  # block directions, court x as on screen
 
-# fixed values of each player in ROLES order, the same for both teams: height and reaches in cm, weight
+# the away team's level: what it adds to each stat in SCALE, first placeholders to tune by play
+const LEVELS := {"easy": -10, "normal": 0, "hard": 10}
+# the chance a team wins the rally once its serve is received, to weigh one serve card against another
+const SERVE_KEEPS := 0.47  # as measured over simulated matches
+
+# fixed values of each player in ROLES order, before the level: height and reaches in cm, weight
 # in kg, the rest 0..100. Height and weight change no result.
 const STATS := [
 	{"height": 195, "weight": 88, "control": 45, "spike_reach": 335, "block_reach": 325, "agility": 45,
@@ -112,6 +117,14 @@ var points := [0, 0]
 var sets := [0, 0]
 var server := 0  # serving team
 var winner := -1
+# above easy the away team picks by the situation; its stats follow the level
+var level := "normal":
+	set(value):
+		level = value
+		stats[1] = STATS.duplicate(true)
+		for p: Dictionary in stats[1]:
+			for key: String in SCALE:
+				p[key] += LEVELS[value]
 
 
 static func side(team: int) -> float:
@@ -195,11 +208,16 @@ func _simulate(rally: Dictionary) -> void:
 	var server_id: int = rally.lineup[team][0]
 	var serves: Array = hands[team][server_id].serve.map(func(id): return {"id": id, "label": SERVE_LABELS[id] + "\nSERVE"})
 	var serve_card: Dictionary = await _decide(rally, team, "serve", serves,
-			{"team": team, "player": server_id, "action": "serve", "at": from})
+			{"team": team, "player": server_id, "action": "serve", "at": from}, func(c):
+				var o := serve_odds(c.id, stats[team][server_id])
+				return (o.ace + SERVE_KEEPS * o.received) / _total(o))
 	# the receivers choose before they see where the serve goes
 	var formation: String = (await _decide(rally, other, "receive",
 			FORMATIONS.keys().map(func(id): return {"id": id, "label": id.to_upper() + "\nRECEIVE"}),
-			{"team": team, "player": server_id, "action": "serve", "at": from})).id
+			{"team": team, "player": server_id, "action": "serve", "at": from}, func(c):
+				# against any of the server's cards, not the one picked
+				return -hands[team][server_id].serve.reduce(func(sum, id):
+					return sum + SERVE_ODDS[id].ace * receive_factor(id, c.id), 0.0))).id
 	var fit := receive_factor(serve_card.id, formation)
 	var odds_of_serve := serve_odds(serve_card.id, stats[team][server_id])
 	odds_of_serve.ace *= fit
@@ -247,8 +265,16 @@ func _simulate(rally: Dictionary) -> void:
 
 		var setting := {"team": team, "player": setter, "action": "set", "at": pass_to}
 		# the defence commits to a block before it sees the set
-		var block: Dictionary = await _decide(rally, other, "block", _block_cards(decks[other].block), setting)
-		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup_now, setter, passed, rng, decks[team].set), setting)
+		var lanes := set_cards(lineup_now, setter, passed, null, decks[team].set).map(
+				func(s): return lane(side(team) * s.x))  # where the likely sets go
+		var block: Dictionary = await _decide(rally, other, "block", _block_cards(decks[other].block), setting, func(c):
+				var o: Dictionary = BLOCK_ODDS[c.style]
+				var stuff: float = (o.kill - o.out + o.touch * 0.5) * (1.5 if c.style == "soft" else 1.0)
+				return lanes.count(c.lane) * stuff * (1.5 if c.count == 2 else 1.0))
+		var chosen: Dictionary = await _decide(rally, team, "set", set_cards(lineup_now, setter, passed, rng, decks[team].set), setting,
+				func(c):
+					var ids := attack_cards(hands[team][c.attacker].attack, c.id)
+					return ids.reduce(func(sum, a): return sum + _attack_value(a.id, team, c.attacker, rally), 0.0) / ids.size())
 		var attacker: int = chosen.attacker
 		var hit := court(team, chosen.x, chosen.depth, 2.9)
 		_touch(rally, team, setter, "set", pass_to, hit, {"set": chosen.id})
@@ -263,10 +289,14 @@ func _simulate(rally: Dictionary) -> void:
 		var swing := {"team": team, "player": attacker, "action": "attack", "at": hit,
 				"blockers": blockers, "block_x": block_x}
 		var card: Dictionary = await _decide(rally, team, "attack",
-				attack_cards(hands[team][attacker].attack, chosen.id), swing)
+				attack_cards(hands[team][attacker].attack, chosen.id), swing,
+				func(c): return _attack_value(c.id, team, attacker, rally))
 		var defence: Dictionary = await _decide(rally, other, "dig",
 				_three(DEFENCES.keys().filter(func(d): return d in decks[other].dig)).map(func(d): return {"id": d, "label": "EXPECT\n" + d.to_upper(),
-						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing)
+						"spots": _defence(other, rally.lineup[other], blockers, hit.x, d)}), swing, func(c):
+					# how much of what the hitter can do the defence expects
+					return attack_cards(hands[team][attacker].attack, chosen.id).reduce(func(sum, a):
+						return sum + (ATTACK_ODDS[a.id].kill if a.id in DEFENCES[c.id] else 0.0), 0.0))
 		var spots: Dictionary = defence.spots
 
 		var odds := attack_odds(card.id, guessed, blockers.size(), card.id in DEFENCES[defence.id], block.style)
@@ -324,9 +354,11 @@ func _simulate(rally: Dictionary) -> void:
 
 
 # Applies one of the cards: the player's tap for the near team, else a random one. The random pick is
-# always rolled, so a seed and the same taps give the same match.
-func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: Dictionary) -> Dictionary:
-	var fallback := rng.randi_range(0, cards.size() - 1)
+# always rolled, so a seed and the same taps give the same match. Above easy the away team leans to the
+# cards "value" rates higher; "value" must not read the other team's card of this touch.
+func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: Dictionary,
+		value: Callable) -> Dictionary:
+	var fallback := _lean(cards.map(value)) if team == 1 and level != "easy" else rng.randi_range(0, cards.size() - 1)
 	var tapped := -1
 	if team == 0 and cards.size() > 1 and chooser.is_valid():
 		tapped = await chooser.call(kind, cards, pending, rally, fallback)
@@ -334,6 +366,26 @@ func _decide(rally: Dictionary, team: int, kind: String, cards: Array, pending: 
 	if team == 0:
 		decided.emit(kind, card.id, tapped >= 0)
 	return card
+
+
+# a random index; the better a value ranks, the likelier: 1, 4, 9 from worst to best, equal for equals
+func _lean(values: Array) -> int:
+	return rng.rand_weighted(PackedFloat32Array(values.map(
+			func(v): return pow(1 + values.filter(func(w): return w < v).size(), 2))))
+
+
+# what an attack card is worth to the hitter, not knowing the block or the defence
+func _attack_value(card: String, team: int, hitter: int, rally: Dictionary) -> float:
+	var them: Array = rally.lineup[1 - team].map(func(p): return stats[1 - team][p])
+	var odds := attack_odds(card, true, 1, false)
+	odds.blocked /= LANES.size()  # the block has to guess the side
+	odds = skill_odds(odds, stats[team][hitter], [them[1], them[2]], [them[0], them[3]], rally.events.size())
+	var after: Dictionary = (BLOCKOUT_ODDS if card == "blockout" else BLOCK_ODDS).kill
+	return (odds.kill - odds.net - odds.out + odds.blocked * (after.out - after.kill)) / _total(odds)
+
+
+static func _total(odds: Dictionary) -> float:
+	return odds.values().reduce(func(sum, v): return sum + v)
 
 
 # one card per player who may attack: not the one setting, not the libero
