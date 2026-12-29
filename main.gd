@@ -12,7 +12,7 @@ const SIDES: Array[String] = ["back", "front"]  # per team: the near team is see
 const ROWS: Array[String] = ["front", "back"]   # sheet row order
 const POSES: Array[String] = ["idle", "ready", "guard", "backswing"]  # sheet columns
 # frames of each motion; below the two rows of poses, a front and a back row per motion, one column per frame
-const MOTIONS := {"serve": 4, "spike": 4, "set": 4, "block": 3, "sidestep": 4}
+const MOTIONS := {"serve": 4, "spike": 4, "set": 4, "block": 3, "sidestep": 4, "pass": 3, "dive": 3, "getup": 3}
 const FRAME := 48
 const PIVOT := Vector2(24, 44)  # feet, from long_rig.json
 const PIXEL_SIZE := 0.06        # 30 px mannequin is about 1.8 m
@@ -26,14 +26,22 @@ const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, 
 const TOSS := [1.1, 1.5]  # seconds, arc height
 const HIT := Vector2(8, 37) * PIXEL_SIZE  # the ball on a swing's contact frame: to the hitting side, up from the feet
 const SET_HIT := Vector2(0, 35) * PIXEL_SIZE  # the same for the set's contact frame, over the head
+const PASS_HAND := Vector2(0, 8) * PIXEL_SIZE   # the same for the forearm pass, in front of the waist
+const DIVE_HAND := Vector2(19, 7) * PIXEL_SIZE  # the same for the stretched dive: toward the way it dives
 # a touch's swing from its contact on, as cues: [seconds into the ball's flight, animation, frame, mirrored]
 const SWING := {
 	"set": [[0.0, "set", 1], [0.1, "set", 2], [JUMP_TIME, "set", 3], [0.48, "idle", 0]],
 	"serve": [[0.0, "serve", 2], [0.1, "serve", 3], [0.45, "idle", 0]],
 	"attack": [[0.0, "spike", 1], [0.1, "spike", 2], [JUMP_TIME, "spike", 3], [0.48, "idle", 0]],
+	"receive": [[0.0, "pass", 1], [0.12, "pass", 2], [0.4, "idle", 0]],
 }
 const LANDING := [[0.0, "block", 1], [JUMP_TIME, "block", 2], [0.48, "idle", 0]]  # a blocker coming down
 const SWING_LEAD := 0.08  # seconds the contact frame shows before the ball arrives
+# after the stretched frame of a dive: flat on the floor, then up
+const GET_UP := [[0.0, "dive", 1], [0.08, "dive", 2], [0.24, "getup", 0], [0.36, "getup", 1], [0.47, "getup", 2], [0.58, "idle", 0]]
+const FAR := 3.0         # metres a receiver has to cover from which they dive
+const DIVE_LEAD := 0.22  # seconds a dive starts before the ball arrives
+const RECOVER := 0.4     # extra seconds of the pass after a dive, to get up in
 const SIDESTEP_MIN := 0.5  # metres along the net from which a blocker side-steps
 const STEP_TIME := 0.1     # seconds a side-step frame shows
 const SERVE_HEIGHT := 3.3  # metres, where the ball is when the hand meets it
@@ -41,7 +49,7 @@ const SETTING := Vector2(0.75, 1.45)  # the setter's spot: to the team's own rig
 const BOUNCES := [Vector2(1.2, 0.6), Vector2(0.55, 0.4), Vector2(0.2, 0.25)]  # height, seconds
 const BOUNCE_KEEP := 0.35  # share of its floor speed a landed ball keeps
 const NET_REBOUND := 1.5   # m/s back off the net, for a ball that dropped from it
-const CHASE_SHORT := 0.8   # metres a chaser is still short when the ball lands
+const CHASE_SHORT := 1.6   # metres a chaser's feet are short when the ball lands; their hands reach 1.1 of it
 const CHASE_MIN := 0.5     # a player nearer the spot than this stands: they cannot run at it and fall short
 const SPEED := 7.0   # top m/s of an unhurried run
 const ACCEL := 14.0  # its top m/s²
@@ -282,21 +290,29 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 		var seconds: float = flight[0]
 		if toucher and toucher.position.y > 0 and next.action != "block":
 			seconds += AIRBORNE  # they must land before they can run
-		var from: Vector3 = contact if action in SWING else e.at
+		var from: Vector3 = contact if action in ["serve", "set", "attack"] else e.at
 		var swings := {}
-		if action in SWING:
+		var diving: bool = action == "receive" and _toucher(e).animation.begins_with("dive_")
+		if diving:
+			seconds += RECOVER
+		elif action in SWING:
 			swings[_toucher(e)] = SWING[action]
 		var moves := _moves(rally, e, next)
 		var to: Vector3 = e.to
 		if next and next.action in ["set", "attack"]:  # the ball ends on their hands
 			to = contact
 			swings[toucher] = _wind_up(next.action, seconds)
+		elif next and next.action == "receive":
+			if _is_far(toucher, next.at):
+				swings[toucher] = _dive_cues(seconds - DIVE_LEAD, seconds - SWING_LEAD, next.at.x < toucher.position.x)
+			else:
+				swings[toucher] = _wind_up(next.action, seconds)
 		if next and next.action == "attack":
 			for id in next.blockers:
 				var blocker := _player(1 - next.team, id)
 				swings[blocker] = _block_cues(blocker.position, moves[blocker], seconds)
-		if not next and e.to.y < 0.5:  # heading for the floor
-			_chase(moves, e.to, seconds)
+		if not next and e.to.y < 0.5:  # heading for the floor; not so off the net
+			_chase(moves, swings, e.to, seconds)
 		heading = Vector3(to.x - from.x, 0, to.z - from.z) / seconds * BOUNCE_KEEP
 		shown += 1
 		pick = await _fly(from, to, seconds, _arc(from, to, flight[1]), moves, toucher,
@@ -767,7 +783,12 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 	if next:
 		var side := Rules.side(next.team)
 		var p := _player(next.team, next.player)
-		if next.action != "block":  # a blocker is already up there
+		if next.action == "receive":  # hands on the ball, standing or diving
+			var hand := PASS_HAND
+			if _is_far(p, next.at):
+				hand = Vector2(-DIVE_HAND.x if next.at.x < p.position.x else DIVE_HAND.x, DIVE_HAND.y)
+			moves[p] = _under(next.at, hand)
+		elif next.action != "block":  # a blocker is already up there
 			moves[p] = Vector3(next.at.x, JUMP.get(next.action, 0.0), next.at.z + side * 0.3)
 		if next.action in ["set", "attack"]:
 			moves[p].x = _meet(next)
@@ -782,6 +803,8 @@ func _moves(rally: Dictionary, now: Dictionary, next: Dictionary) -> Dictionary:
 	for p: AnimatedSprite3D in poses:
 		if p.position.y > 0 and p.animation.begins_with("block_"):
 			continue  # the wall stays up until they land, see _fly
+		if p.animation.begins_with("dive_"):
+			continue  # down on the floor until they get up, see _fly
 		p.animation = "%s_%s" % [poses[p], p.get_meta("side")]
 	return moves
 
@@ -791,6 +814,24 @@ func _reach(team: int, action: String) -> Vector3:
 	var cam := get_viewport().get_camera_3d()
 	var hit := SET_HIT if action == "set" else HIT
 	return cam.basis.x * (Rules.side(team) * hit.x) + cam.basis.y * hit.y
+
+
+# where the feet go on the floor so that "hand", on the billboard, shows on the ball at "at"
+func _under(at: Vector3, hand: Vector2) -> Vector3:
+	var cam := get_viewport().get_camera_3d()
+	var offset := cam.basis.x * hand.x + cam.basis.y * hand.y
+	var feet := cam.position.lerp(at, (cam.position.y - offset.y) / (cam.position.y - at.y)) - offset
+	return Vector3(feet.x, 0, feet.z)  # exactly on the floor, not a rounding under it
+
+
+# REQ-06, 07: a ball this far from where the receiver stands as it is hit is dived for
+func _is_far(p: AnimatedSprite3D, at: Vector3) -> bool:
+	return Vector2(at.x - p.position.x, at.z - p.position.z).length() >= FAR
+
+
+# the side view is drawn facing right
+func _dive_cues(launch: float, stretched: float, mirrored: bool) -> Array:
+	return [[launch, "dive", 0, mirrored], [stretched, "dive", 1, mirrored]]
 
 
 # Sets "contact" for a set or a spike: straight above the rules' spot on the floor, as high as it must be
@@ -832,8 +873,8 @@ func _swing(p: AnimatedSprite3D, cues: Array, time: float) -> void:
 		p.flip_h = due[-1].size() > 3 and due[-1][3]  # the side view is drawn facing right
 
 
-# Sends the nearest standing player on the side the ball is falling toward after it, too late.
-func _chase(moves: Dictionary, spot: Vector3, seconds: float) -> void:
+# Sends the nearest standing player on the side the ball is falling toward after it: they dive, too late.
+func _chase(moves: Dictionary, swings: Dictionary, spot: Vector3, seconds: float) -> void:
 	var to := Vector3(spot.x, 0, spot.z)
 	var chaser: AnimatedSprite3D = null
 	var gap := INF
@@ -847,15 +888,27 @@ func _chase(moves: Dictionary, spot: Vector3, seconds: float) -> void:
 		var run := minf(maxf(gap - CHASE_SHORT, 0.15), SPEED * seconds / 1.5) if gap >= CHASE_MIN else 0.0
 		moves[chaser] = chaser.position.move_toward(to, run)
 		chaser.animation = "ready_" + chaser.get_meta("side")
+		if gap >= CHASE_MIN:
+			swings[chaser] = _dive_cues(seconds - DIVE_LEAD, seconds, to.x < chaser.position.x)
 
 
 func _fly(from: Vector3, to: Vector3, seconds: float, arc: float, moves: Dictionary,
 		toucher: AnimatedSprite3D = null, options := [], punch := 0.0, swings := {}) -> int:
 	var start := {}
 	var runs := {}
+	for p in players:  # whoever dived gets up first
+		if p.visible and p.animation.begins_with("dive_"):
+			swings[p] = GET_UP.map(func(c): return c + [p.flip_h and c[1] != "idle"]) + swings.get(p, [])
 	for p in moves:
 		start[p] = p.position
 		runs[p] = _run_timing(p.position, moves[p], seconds, p == toucher)
+		var cues: Array = swings.get(p, [])
+		if cues.any(func(c): return c[1] == "getup"):  # no sliding while down
+			runs[p].x = maxf(runs[p].x, GET_UP[-1][0])
+			runs[p].y = maxf(minf(runs[p].y, seconds - runs[p].x), 0.01)
+		elif cues.any(func(c): return c[1] == "dive"):  # the run ends in the dive, not early
+			runs[p].x = maxf(runs[p].x, seconds - runs[p].y)
+			runs[p].y = maxf(seconds - runs[p].x, 0.01)
 		if p.animation.begins_with("block_") and p.position.y > 0 and moves[p] != p.position:  # lands first
 			swings[p] = LANDING + swings.get(p, [])  # then any wind up of their next touch
 	var path := func(t: float) -> Vector3: return from.lerp(to, t) + Vector3.UP * arc * 4 * t * (1 - t)

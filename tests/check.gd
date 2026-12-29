@@ -188,12 +188,50 @@ func _check_contact(main: Node) -> void:
 	_expect(action == "set" or at.x * Rules.side(main.touch.team) > 0, "%s: on the right hand's side %s" % [action, at])
 
 
+# REQ-06, 07: at the hit a far ball is dived for and a near one passed, with a hand or arm under the ball
+func _check_receive_contact(main: Node, hit: Dictionary, received: Dictionary) -> void:
+	var p: AnimatedSprite3D = main._player(main.touch.team, main.touch.player)
+	var at3: Vector3 = main.touch.at
+	var far: bool = Vector2(hit.at[p].x - at3.x, hit.at[p].z - at3.z).length() >= main.FAR
+	var motion := "dive" if far else "pass"
+	received[motion] = received.get(motion, 0) + 1
+	_expect(p.animation == "%s_%s" % [motion, p.get_meta("side")] and p.frame == 1 and p.position.y == 0,
+			"%s ball: the %s contact frame, not %s %d" % ["far" if far else "near", motion, p.animation, p.frame])
+	if far:
+		_expect(p.flip_h == (at3.x < hit.at[p].x), "a dive faces the ball: %s from %s" % [at3, hit.at[p]])
+	var cam := root.get_camera_3d()
+	var feet := cam.to_local(p.position)
+	var spot := cam.to_local(at3)
+	var at: Vector2 = (Vector2(spot.x, spot.y) * (feet.z / spot.z) - Vector2(feet.x, feet.y)) / main.PIXEL_SIZE
+	if p.flip_h:
+		at.x = -at.x
+	var frame: AtlasTexture = p.sprite_frames.get_frame_texture(p.animation, p.frame)
+	var sheet: Image = frame.atlas.get_image()
+	var centre: Vector2 = main.PIVOT + Vector2(at.x, -at.y)
+	var covered := 0  # bare arm and hand under the ball
+	for y in main.FRAME:
+		for x in main.FRAME:
+			if Vector2(x + 0.5, y + 0.5).distance_to(centre) <= main.BALL_SIZE / main.PIXEL_SIZE / 2 \
+					and sheet.get_pixel(int(frame.region.position.x) + x, int(frame.region.position.y) + y).to_html(false) == "f4c29a":
+				covered += 1
+	if motion == "pass" and p.get_meta("side") == "back":  # the body hides the arms: the ball is at the waist
+		_expect(absf(centre.x - main.PIVOT.x) < 2 and centre.y > 32 and centre.y < 40, "pass: at the waist %s" % centre)
+	else:
+		_expect(covered >= 3, "%s %s: the arms are on the ball, %d pixels under it at %s" % [motion, p.animation, covered, centre])
+
+
+func _down(p: AnimatedSprite3D) -> bool:
+	return p.animation.get_slice("_", 0) in ["dive", "getup"]
+
+
 # REQ-04: a side-step is on the floor and faces the way of travel
 func _check_sidestep(p: AnimatedSprite3D, stepped: Dictionary) -> void:
 	var moved: float = p.position.x - stepped.get(p, p.position.x)
 	stepped[p] = p.position.x
+	if p.animation.begins_with("getup"):
+		_expect(p.position.y == 0 and absf(moved) < 0.001, "no sliding while getting up: %f" % moved)
 	if not p.animation.begins_with("sidestep"):
-		_expect(not p.flip_h, "only a side-step is mirrored: %s" % p.animation)
+		_expect(not p.flip_h or _down(p), "only a side view is mirrored: %s" % p.animation)
 		return
 	_expect(p.position.y == 0, "side-step on the floor: %s" % p.position)
 	if absf(moved) > 0.01:
@@ -378,6 +416,7 @@ func _check_scene() -> void:
 	var swung := {}      # motion -> whole runs seen
 	var stepped := {}    # player -> x last frame; "left" and "right" count side-step frames on the move
 	var bounces := 0
+	var received := {}   # "pass", "dive", "miss" -> times seen
 	var start := Time.get_ticks_msec()
 	while not " WINS " in main.note_label.text:
 		await process_frame
@@ -434,8 +473,8 @@ func _check_scene() -> void:
 			if current != "point":
 				_check_point(before, _board(main), 0 if "Point HOME" in main.note_label.text else 1)
 				_expect(main.players.all(func(p): return p.position.y == 0), "everyone lands before the point")
-				_expect(main.players.all(func(p): return not p.visible or p.animation.get_slice("_", 0) not in ["set", "block", "sidestep"]),
-						"everyone stands after a set or a block")
+				_expect(main.players.all(func(p): return not p.visible or p.animation.get_slice("_", 0) not in ["set", "block", "sidestep", "pass", "dive", "getup"]),
+						"everyone stands after a set, a block or a dive")
 		elif action != "":
 			before = _board(main)
 		if not shots.is_empty():
@@ -476,10 +515,12 @@ func _check_scene() -> void:
 		if action != current and shots.is_empty():
 			if action in ["serve", "set", "attack"]:
 				_check_contact(main)
+			if action == "receive":
+				_check_receive_contact(main, hit, received)
 			if current == "serve":
 				setters += int(_check_setter(main, hit))
 			if current in ["serve", "attack", "block"] and hit.event.to.y < 0.5:
-				_check_chase(main, hit)
+				_check_chase(main, hit, received)
 				chases += 1
 			if current == "bounce":
 				_expect(bounce.top > 0.6, "the ball bounces up: %s" % bounce.top)
@@ -597,8 +638,11 @@ func _check_scene() -> void:
 		for what in ["received", "dug", "ran up"]:
 			_expect(not shots.is_empty() or approach.get("%s %d" % [what, team], 0) > 0,
 					"%s was measured for team %d: %s" % [what, team, approach])
-	_expect(not shots.is_empty() or ["serve", "spike", "set", "block"].all(func(m): return swung.get(m, 0) > 10),
-			"serves, spikes, sets and blocks were measured: %s" % [swung])
+	_expect(not shots.is_empty() or ["serve", "spike", "set", "block", "pass", "dive", "getup"].all(
+			func(m): return swung.get(m, 0) > 10), "every motion was measured: %s" % [swung])
+	_expect(not shots.is_empty() or ["pass", "dive", "miss"].all(func(m): return received.get(m, 0) > 0),
+			"passes, dive saves and dive misses were seen: %s" % [received])
+	print("receives: ", received)
 	_expect(not shots.is_empty() or stepped.get("left", 0) > 0 and stepped.get("right", 0) > 0,
 			"side-steps both ways were measured: %d %d" % [stepped.get("left", 0), stepped.get("right", 0)])
 	_check_block_cues(main)
@@ -622,6 +666,26 @@ func _check_scene() -> void:
 			"final sets on the board")
 	if not shots.is_empty():
 		await _shot(shots[0], "match_end")
+	else:
+		await _check_net_drop(main)
+
+
+# a serve into the net drops on the server's side: nobody dives for it
+func _check_net_drop(main: Node) -> void:
+	for team in 2:
+		var rally := {"lineup": [[0, 1, 2, 3], [0, 1, 2, 3]], "points": [0, 0], "sets": [0, 0], "reason": "Serve into net",
+				"winner": 1 - team, "events": [{"team": team, "player": 0, "action": "serve", "card": "safe", "formation": "back",
+				"at": Rules.court(team, 2.5, 9.8, 2.8), "to": Rules.court(team, 0, 0.05, 1.6), "blockers": []}]}
+		var done := [false]
+		var play := func():
+			await main._show_rally(rally)
+			done[0] = true
+		play.call()
+		var dived := false
+		while not done[0]:
+			await process_frame
+			dived = dived or main.players.any(func(p): return p.visible and _down(p))
+		_expect(not dived and main.mark.position.z * Rules.side(team) > 0, "no dive for a net drop, team %d" % team)
 
 
 # cards fit the situation, and a right guess pays
@@ -1279,7 +1343,9 @@ func _check_occlusion() -> void:
 	near.visible = true
 	far.visible = true
 	var moves := {near: Vector3.ZERO, far: far.position}
-	main._chase(moves, Vector3(2.5, 0.1, 6.3), 0.5)
+	var cues := {}
+	main._chase(moves, cues, Vector3(2.5, 0.1, 6.3), 0.5)
+	_expect(cues.is_empty(), "a player at the spot does not dive: %s" % [cues])
 	_expect(moves[near] == near.position and moves[far] == far.position,
 			"a ball at a player's feet: that player stands, nobody else runs: %s" % [moves.values()])
 	main.queue_free()
@@ -1314,7 +1380,7 @@ func _chaser(main: Node, hit: Dictionary) -> AnimatedSprite3D:
 	return best
 
 
-func _check_chase(main: Node, hit: Dictionary) -> void:
+func _check_chase(main: Node, hit: Dictionary, received: Dictionary) -> void:
 	var p := _chaser(main, hit)
 	var to := Vector2(hit.event.to.x, hit.event.to.z)
 	var was := Vector2(hit.at[p].x, hit.at[p].z).distance_to(to)
@@ -1323,6 +1389,9 @@ func _check_chase(main: Node, hit: Dictionary) -> void:
 		_expect(p.position.distance_to(hit.at[p]) < 0.01, "a player at the spot stands: %s -> %s" % [hit.at[p], p.position])
 	else:
 		_expect(now < was - 0.1 and now >= 0.3, "the chaser runs and falls short: %.2f m -> %.2f m, %s" % [was, now, hit.event])
+		received["miss"] = received.get("miss", 0) + 1
+		_expect(p.animation.begins_with("dive_") and p.frame == 1 and p.flip_h == (to.x < hit.at[p].x),
+				"the chaser dives after the ball: %s %d" % [p.animation, p.frame])
 
 
 # the frame a touch happens: the toucher is in place, and waiting unless the flight before was short
@@ -1332,8 +1401,12 @@ func _check_touch(main: Node, now: Dictionary, before: Dictionary, still: Dictio
 	if now.action in ["serve", "set", "attack"]:  # where the hands are on it: see _check_contact
 		spot.x = p.position.x
 		_expect(absf(p.position.x - now.at.x) < 1.1, "%s: toucher is beside the ball: %s" % [now.action, p.position])
+	if now.action == "receive":  # hands on the ball: see _check_receive_contact
+		spot = Vector2(p.position.x, p.position.z)
+		_expect(absf(p.position.x - now.at.x) < 1.3 and absf(p.position.z - now.at.z) < 0.6,
+				"receive: toucher is at the ball: %s for %s" % [p.position, now.at])
 	_expect(Vector2(p.position.x, p.position.z).distance_to(spot) < 0.05, "%s: toucher is under the ball" % now.action)
-	if now.action == "serve" or before.action in ["serve", "receive", "set"]:
+	if (now.action == "serve" or before.action in ["serve", "receive", "set"]) and not _down(p):
 		_expect(still.get(p, 0) >= 12, "%s: toucher waits 0.2 s, waited %d frames %s" % [now.action, still.get(p, 0), now])
 	if now.action in ["serve", "set", "attack", "block"]:
 		_expect(p.position.y > 0.3, "%s: toucher is in the air" % now.action)
