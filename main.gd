@@ -598,10 +598,10 @@ static func _draw_face(button: Button, kind: String, title: String, play: Callab
 	button.draw_line(Vector2(DIAGRAM.position.x, net), Vector2(DIAGRAM.end.x, net), INK, 10)
 	play.call()
 
-	button.draw_circle(Vector2(12, 12), 49, Color.WHITE)  # the badge sticks out over the corner
-	button.draw_circle(Vector2(12, 12), 43, colour)
+	button.draw_circle(Vector2(34, 34), 49, Color.WHITE)  # the badge sticks out a little over the corner
+	button.draw_circle(Vector2(34, 34), 43, colour)
 	var letter: String = LETTERS[kind]
-	button.draw_string(font, Vector2(-34, 27 if letter.length() > 1 else 32), letter, HORIZONTAL_ALIGNMENT_CENTER, 92,
+	button.draw_string(font, Vector2(-12, 49 if letter.length() > 1 else 54), letter, HORIZONTAL_ALIGNMENT_CENTER, 92,
 			44 if letter.length() > 1 else 56, Color.WHITE)
 	var lines := title.split("\n")
 	for i in lines.size():
