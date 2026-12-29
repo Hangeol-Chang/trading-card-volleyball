@@ -27,6 +27,7 @@ const HOLD := Vector3(0.75, 1.2, 0.2)  # the held ball: server's right, height, 
 const TOSS := [1.1, 1.5]  # seconds, arc height
 const HIT := Vector2(8, 37) * PIXEL_SIZE  # the ball on a swing's contact frame: to the hitting side, up from the feet
 const SET_HIT := Vector2(0, 35) * PIXEL_SIZE  # the same for the set's contact frame, over the head
+const BLOCK_HIT := Vector2(10, 37) * PIXEL_SIZE  # the same for the block's raised frame: on the right hand
 const PASS_HAND := Vector2(0, 8) * PIXEL_SIZE   # the same for the forearm pass, in front of the waist
 const DIVE_HAND := Vector2(19, 7) * PIXEL_SIZE  # the same for the stretched dive: toward the way it dives
 # a touch's swing from its contact on, as cues: [seconds into the ball's flight, animation, frame, mirrored]
@@ -87,6 +88,7 @@ const DIG_STRETCH := 1.6              # dig arrows are longer than the move, to 
 const INK := Color("26232b")
 const CREAM := Color("f4f2ee")
 const BODY := Vector2(FRAME / 2.0, PIVOT.y) * PIXEL_SIZE  # half width and height of a player's frame
+const SHORT_SCREEN := 1150.0  # logical width past which (wider than about 9:19) the far server reaches up into the score
 const NET_CLEARANCE := 2.6
 const STANDING := 1.8  # metres, an upright body
 # render priorities: the net, its tape and the posts draw over a ball on their far side only
@@ -297,6 +299,8 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 		if toucher and toucher.position.y > 0 and next.action != "block":
 			seconds += AIRBORNE  # they must land before they can run
 		var from: Vector3 = contact if action in ["serve", "set", "attack"] else e.at
+		if action == "block":
+			from = _on_block(e, _toucher(e))
 		var swings := {}
 		var diving: bool = action == "receive" and _toucher(e).animation.begins_with("dive_")
 		if diving:
@@ -308,6 +312,8 @@ func _advance(rally: Dictionary, pending: Dictionary, options := []) -> int:
 		if next and next.action in ["set", "attack"]:  # the ball ends on their hands
 			to = contact
 			swings[toucher] = _wind_up(next.action, seconds)
+		elif next and next.action == "block":  # stuffed on their hands, the rules' own spot is below them
+			to = _on_block(next, toucher)
 		elif next and next.action == "receive":
 			if _is_far(toucher, next.at):
 				swings[toucher] = _dive_cues(seconds - DIVE_LEAD, seconds - SWING_LEAD, next.at.x < toucher.position.x)
@@ -852,6 +858,14 @@ func _meet(event: Dictionary) -> float:
 	return at.x / along - reach.x
 
 
+# where the ball shows on a blocker's raised hand: on the camera's line to it, as far out as the rules'
+# spot. A blocker is up there from the end of the set's flight until the block's flight starts.
+func _on_block(event: Dictionary, blocker: AnimatedSprite3D) -> Vector3:
+	var cam := get_viewport().get_camera_3d()
+	var hand := blocker.position + cam.basis.x * (Rules.side(event.team) * BLOCK_HIT.x) + cam.basis.y * BLOCK_HIT.y
+	return cam.position.lerp(hand, (cam.position.z - event.at.z) / (cam.position.z - hand.z))
+
+
 # the frame before the contact as the player leaves the floor, then the contact frame as the ball arrives
 func _wind_up(action: String, seconds: float) -> Array:
 	var hit: Array = SWING[action][0]
@@ -1125,7 +1139,12 @@ func _base(team: int, spot: int) -> Vector3:
 
 
 func _show_score(points: Array, sets: Array) -> void:
-	score_label.text = "%s  %d : %d  %s\nSETS  %d - %d" % [NAMES[0], points[0], points[1], NAMES[1], sets[0], sets[1]]
+	# on a short screen the score stands narrow in the right corner, beside the far server
+	var short := get_viewport().get_visible_rect().size.x > SHORT_SCREEN
+	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT if short else HORIZONTAL_ALIGNMENT_CENTER
+	var board := "%s  %d\n%s  %d" if short else "%s  %d : %d  %s"
+	var values := [NAMES[0], points[0], NAMES[1], points[1]] if short else [NAMES[0], points[0], points[1], NAMES[1]]
+	score_label.text = board % values + "\nSETS  %d - %d" % sets
 
 
 func _build_players() -> void:

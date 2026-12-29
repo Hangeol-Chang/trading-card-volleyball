@@ -12,7 +12,7 @@ const MATCHES := 500
 const LEVEL_MATCHES := 2000  # enough to tell normal from hard
 const STILL := 1e-5  # metres per frame
 const GROUPS := ["rules", "kits", "matches", "cards", "punch", "lineups", "decks", "stats", "levels", "picks",
-		"peeking", "habits", "hands", "receive", "taps", "occlusion", "scene", "app"]
+		"peeking", "habits", "hands", "receive", "taps", "occlusion", "framing", "scene", "app"]
 const SLOW := ["matches", "decks", "stats", "levels", "picks", "peeking", "habits", "hands", "receive"]
 
 
@@ -166,13 +166,13 @@ func _check_motion_frames() -> void:
 func _check_contact(main: Node) -> void:
 	var action: String = main.touch.action
 	var p: AnimatedSprite3D = main._player(main.touch.team, main.touch.player)
-	var cue: Array = main.SWING[action][0]
+	var cue: Array = [0.0, "block", 1] if action == "block" else main.SWING[action][0]
 	_expect(p.animation == "%s_%s" % [cue[1], p.get_meta("side")] and p.frame == cue[2],
 			"%s: the contact frame at the hit, not %s %d" % [action, p.animation, p.frame])
 	var cam := root.get_camera_3d()  # where the ball shows on the hitter's billboard, from the feet, in pixels
 	var feet := cam.to_local(Vector3(p.position.x, main.JUMP[action], p.position.z))
 	# a set flight starts with "contact" already on the spiker's hand: the ball is still at its start
-	var spot := cam.to_local(main.ball.position if action == "set" else main.contact)
+	var spot := cam.to_local(main.ball.position if action in ["set", "block"] else main.contact)
 	var at: Vector2 = (Vector2(spot.x, spot.y) * (feet.z / spot.z) - Vector2(feet.x, feet.y)) / main.PIXEL_SIZE
 	var frame: AtlasTexture = p.sprite_frames.get_frame_texture(p.animation, p.frame)
 	var sheet: Image = frame.atlas.get_image()
@@ -185,7 +185,7 @@ func _check_contact(main: Node) -> void:
 					and sheet.get_pixel(int(frame.region.position.x) + x, int(frame.region.position.y) + y).to_html(false) == "f4c29a":
 				covered += 1
 	_expect(covered >= 3, "%s: the hand is on the ball, %d pixels under it at %s" % [action, covered, centre])
-	_expect(action == "set" or at.x * Rules.side(main.touch.team) > 0, "%s: on the right hand's side %s" % [action, at])
+	_expect(action in ["set", "block"] or at.x * Rules.side(main.touch.team) > 0, "%s: on the right hand's side %s" % [action, at])
 
 
 # REQ-06, 07: at the hit a far ball is dived for and a near one passed, with a hand or arm under the ball
@@ -461,6 +461,7 @@ func _check_scene() -> void:
 	var swung := {}      # motion -> whole runs seen
 	var stepped := {}    # player -> x last frame; "left" and "right" count side-step frames on the move
 	var bounces := 0
+	var stuffs := 0     # blocked balls, checked on the blocker's hands
 	var gait := {"slid": {}, "still": {}, "cycled": {}, "approach": {}, "other": {}, "runs": 0}
 	var received := {}   # "pass", "dive", "miss" -> times seen
 	var start := Time.get_ticks_msec()
@@ -561,6 +562,9 @@ func _check_scene() -> void:
 		if action != current and shots.is_empty():
 			if action in ["serve", "set", "attack"]:
 				_check_contact(main)
+			if action == "block":
+				_check_contact(main)
+				stuffs += 1
 			if action in ["serve", "attack"]:
 				_check_run_up(main, gait)
 			if action == "receive":
@@ -680,6 +684,7 @@ func _check_scene() -> void:
 				wanted.erase(name)
 				if wanted.is_empty():
 					Engine.time_scale = 40.0  # motion is only checked without screenshots
+	_expect(not shots.is_empty() or stuffs > 0, "blocks were measured: %d" % stuffs)
 	_expect(not shots.is_empty() or serves > 10, "serves were measured: %d" % serves)
 	_expect(not shots.is_empty() or setters > 10 and chases > 5 and bounces > 10,
 			"setter, chase and bounce were measured: %d %d %d" % [setters, chases, bounces])
@@ -1402,6 +1407,65 @@ func _check_occlusion() -> void:
 	_expect(moves[near] == near.position and moves[far] == far.position,
 			"a ball at a player's feet: that player stands, nobody else runs: %s" % [moves.values()])
 	main.queue_free()
+
+
+# the far server, their raised arm and the ball stay clear of the score, on a 16:9 screen and the tall one
+func _check_framing() -> void:
+	var was := root.size
+	for size: Vector2i in [Vector2i(1080, 1920), Vector2i(1080, 2400)]:
+		root.size = size
+		var main: Node = load("res://main.tscn").instantiate()
+		main.seed_value = 1
+		main.log_path = "user://decisions_check.csv"
+		root.add_child(main)
+		await process_frame
+		var cam := root.get_camera_3d()
+		var measured := 0
+		var start := Time.get_ticks_msec()
+		while measured == 0 or main.action in ["held", "toss"]:
+			await process_frame
+			if Time.get_ticks_msec() - start > 60000:
+				_expect(false, "the far team serves")
+				break
+			if main.action not in ["held", "toss", "serve"] or main.playing.events[0].team != 1 if main.playing.get("events") \
+					else main.action != "held":
+				continue
+			var far: Array = main.players.slice(5).filter(func(p): return p.visible and p.position.z < -8.5)
+			if far.is_empty():
+				continue
+			measured += 1
+			var at: Vector3 = far[0].position
+			var feet := cam.unproject_position(at)
+			var head := cam.unproject_position(at + cam.basis.y * 38 * main.PIXEL_SIZE)
+			var half: float = cam.unproject_position(at + cam.basis.x * 12 * main.PIXEL_SIZE).x - feet.x
+			var seen := [Rect2(feet.x - half, head.y, half * 2, feet.y - head.y)]
+			if main.ball.visible:
+				var r: float = cam.unproject_position(main.ball.position + cam.basis.x * main.BALL_SIZE / 2).x \
+						- cam.unproject_position(main.ball.position).x
+				seen.append(Rect2(cam.unproject_position(main.ball.position) - Vector2(r, r), Vector2(r, r) * 2))
+			for line: Rect2 in _text_rects(main.score_label):
+				for what: Rect2 in seen:
+					_expect(not line.intersects(what), "%s: the score %s is on the far server %s" % [size, line, what])
+		main.free()
+	root.size = was
+
+
+# where each line of a label's text is on the screen
+func _text_rects(label: Label) -> Array:
+	var font := label.get_theme_font("font")
+	var font_size := label.get_theme_font_size("font_size")
+	var box := label.get_global_rect()
+	var lines := label.text.split("\n")
+	var rects := []
+	for i in lines.size():
+		var width := font.get_string_size(lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var left := box.position.x
+		if label.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT:
+			left = box.end.x - width
+		elif label.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER:
+			left = box.get_center().x - width / 2
+		rects.append(Rect2(left, box.position.y + box.size.y / lines.size() * i, width, font.get_ascent(font_size)))  # to the baseline
+	return rects
 
 
 # the end of a serve flight: the receiving setter is at the net, the others have not left their spots
