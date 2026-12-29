@@ -1269,6 +1269,7 @@ func _check_app() -> void:
 	var shots := _shot_args()
 	Engine.time_scale = 1.0
 	DirAccess.remove_absolute(SAVE)
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP  # a portrait phone: the headless window is square
 	var app: Node = await _open_app()
 	_expect(ProjectSettings.get_setting("application/run/main_scene") == "res://app.tscn", "the app starts in the lobby")
 	_expect(app.screen == "lobby" and _buttons(app) == ["MATCH START", "EASY", "NORMAL", "HARD", "DECK\nEDIT",
@@ -1376,6 +1377,25 @@ func _check_placement_screen(app: Node) -> void:
 		await _drag(app, refused[0], refused[1])
 		_expect(app.screen == "placement" and FileAccess.get_file_as_string(SAVE) == before and app.team.libero,
 				"nothing changes: %s" % [refused])
+	# while a player is held: who refuses is greyed, and the accepting one under the pointer is outlined
+	var others := ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA", "NAM HARU", "MOON RIO",
+			"CHOI BOM", "LIBERO", "BENCH"]
+	await _drag(app, "MOON RIO", "SEO YUJIN", Vector2.INF, func():
+		_expect(_coloured(app) == ["SEO YUJIN"], "a bench setter fits the setter only: %s" % [_coloured(app)])
+		_expect(app.drop != null and _label(app.drop).begins_with("SEO YUJIN"), "she is outlined: %s" % [app.drop])
+		if not shots.is_empty():
+			await _shot(shots[0], "placement_drag"))
+	_expect(_coloured(app) == others and app.drop == null, "all is normal after the drop: %s" % [_coloured(app)])
+	await _drag(app, "SEO YUJIN", "MOON RIO")  # she is on the bench now; back again
+	await _drag(app, "YOON SORA", "BENCH", Vector2.INF, func():
+		_expect("BENCH" in _coloured(app) and "LIBERO" not in _coloured(app) and app.drop == _at(app, "BENCH").get_parent().get_parent(),
+				"the libero may go to the bench: %s, %s" % [_coloured(app), app.drop]))
+	app.team.libero = true
+	app.show_screen("placement")
+	await _drag(app, "SEO YUJIN", "ROT", Vector2.INF, func():
+		_expect(app.drop == null, "no outline over nothing: %s" % [app.drop]))
+	_expect(_coloured(app) == others, "all is normal after a refused drop: %s" % [_coloured(app)])
+	before = FileAccess.get_file_as_string(SAVE)
 	await _drag(app, "YOON SORA", "BENCH")
 	texts = app.page.find_children("*", "Label", true, false).map(func(l): return l.text)
 	_expect(not app.team.libero and "EMPTY" in texts, "the libero area is empty: %s" % [texts])
@@ -1437,7 +1457,7 @@ func _line_up(app: Node) -> Array:
 
 # Real mouse input from the player (a court player or a chip) to another one, to "BENCH" or "LIBERO" (their
 # title) or to a button or label; a press and release on the spot but for "shake" is a tap.
-func _drag(app: Node, from: String, to: String, shake := Vector2.INF) -> void:
+func _drag(app: Node, from: String, to: String, shake := Vector2.INF, held := Callable()) -> void:
 	for i in 3:
 		await process_frame  # containers have placed their rows
 	var start := _centre(app, from)
@@ -1456,23 +1476,41 @@ func _drag(app: Node, from: String, to: String, shake := Vector2.INF) -> void:
 		event.position = step[0]
 		event.global_position = step[0]
 		last = step[0]
+		if held.is_valid() and step[1] == false:
+			await held.call()
 		root.push_input(event, true)
 		await process_frame
 	for i in 3:
 		await process_frame
 
 
-# where to point at it; scrolls it into view first
-func _centre(app: Node, text: String) -> Vector2:
+# the players and areas of the placement screen that are not greyed, by name
+func _coloured(app: Node) -> Array:
+	var names := ["KANG TAEO", "SEO YUJIN", "BAEK DOHA", "HAN JIWOO", "YOON SORA", "NAM HARU", "MOON RIO",
+			"CHOI BOM", "LIBERO", "BENCH"]
+	return names.filter(func(n):
+		var node := _at(app, n)
+		if node is Label:  # an area: its panel carries the look, which the title shares
+			node = node.get_parent().get_parent()
+		return node.material == null)
+
+
+func _at(app: Node, text: String) -> Control:
 	var found: Array = app.page.find_children("*", "Control", true, false).filter(func(c):
 		if c is Button:
 			return _label(c).get_slice(", ", 0) == text
 		return c is Label and c.text == text)
-	_expect(not found.is_empty(), "something to drag at: %s" % text)
-	if found.is_empty():
+	return found[0] if found else null
+
+
+# where to point at it; scrolls it into view first
+func _centre(app: Node, text: String) -> Vector2:
+	var found := _at(app, text)
+	_expect(found != null, "something to drag at: %s" % text)
+	if found == null:
 		return Vector2.ZERO
-	app.page.get_child(0).ensure_control_visible(found[0])
-	var at: Vector2 = found[0].get_global_rect().get_center()
+	app.page.get_child(0).ensure_control_visible(found)
+	var at: Vector2 = found.get_global_rect().get_center()
 	_expect(Rect2(Vector2.ZERO, root.get_visible_rect().size).has_point(at), "%s is on screen: %s" % [text, at])
 	return at
 
@@ -1484,6 +1522,7 @@ func _check_players_screen(app: Node) -> void:
 		_expect(app.hex_values(stats)[5] == reach[1], "jump of a %d cm reach: %s" % [reach[0], app.hex_values(stats)])
 	var shots := _shot_args()
 	await _press(app, "PLAYER\nMANAGEMENT")
+	await _check_rows(app, [8], "players")
 	# [full name, role, body lines, stat hexagon]; jump of 335 cm is 68.75, shown as 69
 	var shown := [
 		["KANG TAEO", "MIDDLE BLOCKER", "HEIGHT 195 cm · 88 kg", "SPIKE 335 · BLOCK 325 cm",
@@ -1520,11 +1559,27 @@ func _check_players_screen(app: Node) -> void:
 				"stats have no edit control")
 	await _press(app, "KANG TAEO")
 	await _press(app, "JUMP FLOAT")  # an equipped serve
-	var offered := _buttons(app).slice(15)
-	_expect(offered == ["SAFE", "POWER", "SKY", "SIDE SPIN"], "only cards not equipped are offered: %s" % [offered])
+	var offered := func(): return app.swap.find_children("*", "Button", true, false).map(_label)
+	_expect(offered.call() == ["CLOSE", "JUMP FLOAT", "SAFE", "POWER", "SKY", "SIDE SPIN"],
+			"the window has the card and only cards not equipped: %s" % [offered.call()])
+	if not shots.is_empty():
+		for i in 3:
+			await process_frame
+		await _shot(shots[0], "swap")
+	var before := FileAccess.get_file_as_string(SAVE)
+	var hands: Dictionary = app.team.hands[0].duplicate(true)
+	await _click(Vector2(20, 20))  # outside the window
+	_expect(app.swap == null and app.screen == "players", "a tap outside closes it: %s" % app.screen)
+	await _press(app, "JUMP FLOAT")
+	app.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await process_frame
+	_expect(app.swap == null and app.screen == "players", "back closes it, and no more: %s" % app.screen)
+	_expect(app.team.hands[0] == hands and FileAccess.get_file_as_string(SAVE) == before, "cancel keeps the cards")
+	await _press(app, "JUMP FLOAT")
+	await _press(app, "SKY")
+	_expect(app.swap == null, "a pick closes the window")
 	if not shots.is_empty():
 		await _shot(shots[0], "players")
-	await _press(app, "SKY")
 	await _press(app, "SEAM DRIVE")
 	await _press(app, "CUT SHOT")
 	app = await _restart(app)
@@ -1544,10 +1599,16 @@ func _check_deck_screen(app: Node) -> void:
 	await _press(app, "DECK\nEDIT")
 	var texts := func(): return app.page.find_children("*", "Label", true, false).filter(
 			func(l): return l.visible).map(func(l): return l.text)
-	for header in ["MY SET", "MY BLOCK", "MY DIG", "5/5 (min 3)", "4/5 (min 3)", "COLLECTION - tap to add",
-			"SERVE RECEIVE 2/2"]:
+	for header in ["MY SET", "MY BLOCK", "MY DIG", "5/5 (min 3)", "4/5 (min 3)", "SERVE RECEIVE 2/2"]:
 		_expect(header in texts.call(), "%s: %s" % [header, texts.call()])
 	var in_deck := _in_deck.bind(app)
+	var slots := []
+	var outside := []
+	for kind: String in Rules.DECK_POOL:
+		slots.append(5)
+		outside.append(Rules.DECK_POOL[kind].size() - app.team.deck[kind].size())
+	await _check_rows(app, [slots[0], outside[0], slots[1], outside[1], slots[2], outside[2]], "deck")
+	await _check_touch_scroll(app)
 	var locked: Array = app.page.find_children("*", "Button", true, false).filter(func(b): return b.disabled)
 	_expect(locked.map(func(b): return b.accessibility_name) == ["FORWARD", "BACK"], "the receive cards are locked")
 	_expect(app.page.find_children("*", "Button", true, false).size() == 1 + 15 + 2,
@@ -1583,8 +1644,83 @@ func _check_deck_screen(app: Node) -> void:
 
 
 func _in_deck(card: String, app: Node) -> bool:
-	var panel: Node = app.page.find_children("*", "PanelContainer", true, false)[0]
-	return panel.find_children("*", "Button", true, false).any(func(b): return b.accessibility_name == card)
+	return [0, 2, 4].any(func(i): return app.rows[i].find_children("*", "Button", true, false).any(
+			func(b): return b.accessibility_name == card))
+
+
+# the sideways rows of a screen hold these many items, and no light panel is behind them
+func _check_rows(app: Node, sizes: Array, what: String) -> void:
+	for i in 3:
+		await process_frame
+	var held: Array = app.rows.map(func(r): return r.get_child(0).get_child(0).get_child_count())
+	_expect(held == sizes, "the rows of %s: %s" % [what, held])
+	var panels: Array = app.page.find_children("*", "PanelContainer", true, false).filter(
+			func(p): return p.name != &"_focus")  # a ScrollContainer's own
+	_expect(panels.is_empty(), "no panel on " + what)
+	for row: ScrollContainer in app.rows:
+		var bar := row.get_h_scroll_bar()
+		_expect(row.size.x <= app.page.size.x and (bar.max_value > bar.page) == (row.get_child(0).get_combined_minimum_size().x > row.size.x),
+				"a wide row of %s scrolls: %s in %s" % [what, row.get_child(0).size.x, row.size.x])
+
+
+# touch on the deck screen: a sideways drag scrolls the row, a vertical one the page, a shaky tap picks
+func _check_touch_scroll(app: Node) -> void:
+	Input.emulate_touch_from_mouse = true  # a ScrollContainer follows a drag on a touchscreen only
+	var page: ScrollContainer = app.page.get_child(0)
+	var row: ScrollContainer = app.rows[2]  # the block slots
+	_expect(row.get_h_scroll_bar().max_value > row.get_h_scroll_bar().page, "five slots are wider than the screen")
+	page.ensure_control_visible(row)
+	await process_frame
+	var deck: Dictionary = app.team.deck.duplicate(true)
+	var start := row.get_global_rect().position + Vector2(600, 200)
+	await _swipe(start, Vector2(-400, 6))
+	_expect(row.scroll_horizontal > 200 and app.team.deck == deck, "a sideways drag scrolls the row: %d" % row.scroll_horizontal)
+	for i in 120:
+		await process_frame  # the row stops sliding
+	var across := row.scroll_horizontal
+	var down := page.scroll_vertical
+	await _swipe(start, Vector2(-200, -500))  # a slanted vertical swipe
+	_expect(page.scroll_vertical > down + 200 and row.scroll_horizontal == across and app.team.deck == deck,
+			"a vertical drag scrolls the page: %d to %d, row %d" % [down, page.scroll_vertical, row.scroll_horizontal])
+	for i in 60:
+		await process_frame  # the page stops sliding
+	page.ensure_control_visible(row)
+	await process_frame
+	across = row.scroll_horizontal
+	await _swipe(row.get_global_rect().position + Vector2(500, 200), Vector2(10, 8))  # a shaky tap
+	for i in 3:
+		await process_frame
+	_expect(app.team.deck.block.size() == deck.block.size() - 1, "a tap picks the card: %s" % [app.team.deck.block])
+	_expect(app.rows[2].scroll_horizontal == across, "the row stays where it was: %d, %d" % [app.rows[2].scroll_horizontal, across])
+	app.team.deck = deck
+	app.team.save(SAVE)
+	Input.emulate_touch_from_mouse = false
+	app.show_screen("deck")
+	for i in 3:
+		await process_frame
+
+
+func _click(at: Vector2) -> void:
+	await _swipe(at, Vector2.ZERO)
+	await process_frame
+
+
+# a finger: the engine makes the mouse events from it, as on a phone
+func _swipe(from: Vector2, by: Vector2) -> void:
+	var last := from
+	for i in 12:
+		var at := from + by * clampf((i - 1) / 9.0, 0, 1)
+		var event: InputEvent
+		if i in [0, 11]:
+			event = InputEventScreenTouch.new()
+			event.pressed = i == 0
+		else:
+			event = InputEventScreenDrag.new()
+			event.relative = root.get_final_transform().basis_xform(at - last)
+		event.position = root.get_final_transform() * at
+		last = at
+		Input.parse_input_event(event)
+		await process_frame
 
 
 # the home team is offered only the set, block and dig cards of its deck

@@ -24,8 +24,10 @@ const MATCH_VIEW := Vector2i(1080, 2400)  # the picture of the match, which the 
 const GREY := """
 shader_type canvas_item;
 
+uniform float amount = 0.6;
+
 void fragment() {
-	COLOR.rgb = mix(COLOR.rgb, vec3(dot(COLOR.rgb, vec3(0.299, 0.587, 0.114))), 0.6);
+	COLOR.rgb = mix(COLOR.rgb, vec3(dot(COLOR.rgb, vec3(0.299, 0.587, 0.114))), amount);
 }
 """
 
@@ -37,7 +39,11 @@ var toast: Label       # the broken deck rule, over the bottom of the screen
 var save_path := "user://team.json"
 var team: Team
 var player := 0  # the one open on the player or management screen
-var slot := []   # [kind, index] of the equipped card being replaced
+var swap: Control      # the window that replaces an equipped card, over the page
+var rows: Array = []   # the sideways rows of the page, top to bottom
+var targets: Array = []  # [control, zone, id] of every player and area of the placement screen
+var drop: Control      # the accepting target under the dragged player
+var outline: Control   # draws round it
 var broken := "" # the deck rule the last change would have broken
 
 
@@ -48,9 +54,13 @@ func _ready() -> void:
 
 
 func _notification(what: int) -> void:
+	if what in [NOTIFICATION_DRAG_BEGIN, NOTIFICATION_DRAG_END]:
+		_show_targets(get_viewport().gui_get_drag_data() if what == NOTIFICATION_DRAG_BEGIN else null)
 	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
 		return
-	if screen in SCREENS:
+	if swap:
+		_close_swap()
+	elif screen in SCREENS:
 		show_screen(_back())
 	else:
 		get_tree().quit()
@@ -62,7 +72,10 @@ func _back() -> String:
 
 func show_screen(to: String) -> void:
 	screen = to
-	slot = []
+	swap = null  # goes with the page
+	rows = []
+	targets = []
+	drop = null
 	broken = ""
 	if court:
 		court.queue_free()
@@ -83,6 +96,10 @@ func show_screen(to: String) -> void:
 
 # rebuilds the rows of the page, which keeps its scroll position
 func _fill() -> void:
+	var scrolled := rows.map(func(row): return row.scroll_horizontal)
+	rows = []
+	targets = []
+	drop = null
 	for row in box.get_children():
 		box.remove_child(row)
 		row.queue_free()
@@ -128,6 +145,9 @@ func _fill() -> void:
 		_fill_player()
 	else:
 		_fill_deck()
+	for i in mini(scrolled.size(), rows.size()):  # once the row has its width
+		var row: ScrollContainer = rows[i]
+		row.sort_children.connect(func(): row.scroll_horizontal = scrolled[i], CONNECT_ONE_SHOT)
 
 
 func _fill_placement() -> void:
@@ -210,6 +230,9 @@ func _court_player(id: int, spot: int, feet: Vector2, scale: float, to: Node) ->
 	if spot == 0:
 		_tag("SERVE 1st", Color("ffd23f"), Screen.INK, tags)
 	_draggable(button, "court", id)
+	for part: CanvasItem in button.find_children("*", "CanvasItem", true, false):
+		part.use_parent_material = true
+	targets.append([button, "court", id])
 
 
 func _tag(text: String, fill: Color, color: Color, to: Node) -> void:
@@ -226,14 +249,18 @@ func _zone(title: String, zone: String, edge: Color, to: Node) -> HBoxContainer:
 	panel.add_theme_stylebox_override("panel", _box_style(Color(edge, 0.25), edge, 9, 30, 24))
 	panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	to.add_child(panel)
-	var rows := VBoxContainer.new()
-	rows.mouse_filter = Control.MOUSE_FILTER_PASS
-	panel.add_child(rows)
-	_text(title, 39, rows).autowrap_mode = TextServer.AUTOWRAP_OFF
+	var lines := VBoxContainer.new()
+	lines.mouse_filter = Control.MOUSE_FILTER_PASS
+	panel.add_child(lines)
+	var label := _text(title, 39, lines)
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.use_parent_material = true  # not the players: each has its own
+	lines.use_parent_material = true
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_PASS
-	rows.add_child(row)
+	lines.add_child(row)
 	_draggable(panel, zone)
+	targets.append([panel, zone, -1])
 	return row
 
 
@@ -251,6 +278,34 @@ func _chip(id: int, zone: String, to: Node) -> void:
 	chip.custom_minimum_size = CHIP
 	chip.add_theme_font_size_override("font_size", 30)
 	_draggable(chip, zone, id)
+	chip.set_meta("area", to.get_parent().get_parent())
+	targets.append([chip, zone, id])
+
+
+# While a player is dragged, the players and areas that refuse it lose their colour; null ends that.
+func _show_targets(data: Variant) -> void:
+	drop = null
+	var grey := _grey() if data != null else null
+	if grey:
+		grey.set_shader_parameter("amount", 0.9)  # the dark kits show little colour to lose
+	for target: Array in targets:
+		target[0].material = grey if grey and not _accepts(data, target[1], target[2]) else null
+	if outline:
+		outline.queue_redraw()
+
+
+func _grey() -> ShaderMaterial:
+	var grey := ShaderMaterial.new()
+	grey.shader = Shader.new()
+	grey.shader.code = GREY
+	return grey
+
+
+# the input comes before the drag asks the control under it, so a pointer over nothing leaves no outline
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and outline:
+		drop = null
+		outline.queue_redraw()
 
 
 # Drag and drop of players: "zone" is "court", "libero" or "bench", and "id" the player on the control,
@@ -267,7 +322,12 @@ func _draggable(control: Control, zone: String, id := -1) -> void:
 				picture.size = size
 				control.set_drag_preview(ghost)
 				return [zone, id],
-			func(_at, data): return _accepts(data, zone, id),
+			func(_at, data):
+				var ok := _accepts(data, zone, id)
+				if ok:  # a chip off the court stands for its area
+					drop = control if zone == "court" else control.get_meta("area", control)
+					outline.queue_redraw()
+				return ok,
 			func(_at, data): _drop.call_deferred(data, zone, id))  # deferred: it rebuilds the screen
 
 
@@ -301,7 +361,7 @@ func _show_player(id: int) -> void:
 
 
 func _fill_players() -> void:
-	var list := _grid(4)
+	var list := _row()
 	for id in NAMES.size():
 		var chip := _button(NAMES[id].get_slice(" ", 1), _open.bind(id), list)
 		chip.accessibility_name = NAMES[id]
@@ -312,7 +372,7 @@ func _fill_players() -> void:
 		chip.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		chip.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 		chip.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		chip.custom_minimum_size.y = 260
+		chip.custom_minimum_size = Vector2(230, 260)
 		chip.add_theme_font_size_override("font_size", 30)
 	_fill_player()
 
@@ -324,28 +384,16 @@ func _fill_player() -> void:
 		_text("%s CARDS" % kind.to_upper())
 		var row := _grid(Team.HAND)
 		for i in Team.HAND:
-			var button := _card(kind, team.hands[player][kind][i], _pick_slot.bind([kind, i]), row)
-			button.toggle_mode = true
-			button.button_pressed = slot == [kind, i]
-		if slot and slot[0] == kind:
-			_text("Replace with")
-			var others := _grid(Team.HAND)
-			for card: String in (Rules.SERVE_ODDS if kind == "serve" else Rules.ATTACK_ODDS):
-				if card not in team.hands[player][kind]:
-					_card(kind, card, _equip.bind(card), others)
+			_card(kind, team.hands[player][kind][i], _open_swap.bind(kind, i), row)
 	if player == Rules.LIBERO:
 		_text("The libero does not serve or attack.", 36)
 
 
 # the picture on the left; name, role, body numbers and the stat hexagon on the right
 func _fill_panel() -> void:
-	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _box_style(Screen.CREAM, Screen.INK, 9, 30, 33))
-	panel.mouse_filter = Control.MOUSE_FILTER_PASS
-	box.add_child(panel)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 24)
-	panel.add_child(row)
+	box.add_child(row)
 	_image(_picture(player), FIGURE.size * 15, row)
 	var facts := VBoxContainer.new()
 	facts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -413,32 +461,67 @@ func _hexagon(values: Array, to: Node) -> void:
 
 func _open(id: int) -> void:
 	player = id
-	slot = []
 	_fill()
 
 
-func _pick_slot(picked: Array) -> void:
-	slot = [] if slot == picked else picked
-	_fill()
+# a window over the page: the card, and below a two-way arrow the cards that can replace it
+func _open_swap(kind: String, slot: int) -> void:
+	_close_swap()
+	swap = Control.new()
+	swap.set_anchors_preset(Control.PRESET_FULL_RECT)
+	page.add_child(swap)
+	var outside := Button.new()
+	outside.accessibility_name = "CLOSE"
+	outside.set_anchors_preset(Control.PRESET_FULL_RECT)
+	for state in ["normal", "hover", "pressed"]:
+		var dim := StyleBoxFlat.new()
+		dim.bg_color = Color(0, 0, 0, 0.6)
+		outside.add_theme_stylebox_override(state, dim)
+	outside.pressed.connect(_close_swap, CONNECT_DEFERRED)
+	swap.add_child(outside)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box_style(page.color, Screen.INK, 9, 30, 24))
+	panel.set_anchors_and_offsets_preset(Control.PRESET_HCENTER_WIDE, Control.PRESET_MODE_MINSIZE, 40)
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	swap.add_child(panel)
+	var lines := VBoxContainer.new()
+	lines.add_theme_constant_override("separation", 24)
+	panel.add_child(lines)
+	var card := _card(kind, team.hands[player][kind][slot], func(): pass, lines)
+	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var arrow := Control.new()  # drawn: the font has no two-way arrow
+	arrow.custom_minimum_size.y = 120
+	arrow.draw.connect(func():
+		var x := arrow.size.x / 2
+		for end: Array in [[x - 30, 10.0, 1], [x + 30, 110.0, -1]]:
+			arrow.draw_line(Vector2(end[0], 10), Vector2(end[0], 110), Screen.INK, 12)
+			arrow.draw_colored_polygon(PackedVector2Array([Vector2(end[0], end[1]),
+					Vector2(end[0] - 26, end[1] + end[2] * 34), Vector2(end[0] + 26, end[1] + end[2] * 34)]), Screen.INK))
+	lines.add_child(arrow)
+	var others := _row(lines)
+	for other: String in (Rules.SERVE_ODDS if kind == "serve" else Rules.ATTACK_ODDS):
+		if other not in team.hands[player][kind]:
+			_card(kind, other, _equip.bind(kind, slot, other), others)
 
 
-func _equip(card: String) -> void:
-	_change(func():
-		team.equip(player, slot[0], slot[1], card)
-		slot = [])
+func _close_swap() -> void:
+	if not swap:
+		return
+	rows = rows.filter(func(row): return not swap.is_ancestor_of(row))
+	swap.get_parent().remove_child(swap)
+	swap.queue_free()
+	swap = null
+
+
+func _equip(kind: String, slot: int, card: String) -> void:
+	_close_swap()
+	_change(team.equip.bind(player, kind, slot, card))
 
 
 func _fill_deck() -> void:
-	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _box_style(Screen.CREAM, Screen.INK, 9, 30, 33))
-	panel.mouse_filter = Control.MOUSE_FILTER_PASS
-	box.add_child(panel)
-	var mine := VBoxContainer.new()
-	mine.add_theme_constant_override("separation", 24)
-	panel.add_child(mine)
 	for kind: String in Rules.DECK_POOL:
 		var header := HBoxContainer.new()
-		mine.add_child(header)
+		box.add_child(header)
 		var chip := _text("MY %s" % kind.to_upper(), 39, header)
 		chip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		chip.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -446,22 +529,19 @@ func _fill_deck() -> void:
 		chip.add_theme_stylebox_override("normal", _box_style(Color.WHITE, Color.WHITE, 0, 0, 12))
 		var count := _text("%d/%d (min %d)" % [team.deck[kind].size(), Team.DECK_MAX, Team.DECK_MIN], 39, header)
 		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		var slots := _grid(3, mine)
+		var slots := _row()
 		for card: String in team.deck[kind]:
 			_deck_card(kind, card, slots)
 		for i in Team.DECK_MAX - team.deck[kind].size():
 			_empty_slot(slots)
-	_text("COLLECTION - tap to add", 39)
-	var collection := _grid(3)
-	for kind: String in Rules.DECK_POOL:
+		var others := _row()
+		others.custom_minimum_size.y = Screen.CARD.y * (CARD_WIDTH / Screen.CARD.x)  # stays when empty
 		for card: String in Rules.DECK_POOL[kind]:
 			if card not in team.deck[kind]:
-				_deck_card(kind, card, collection)
+				_deck_card(kind, card, others)
 	_text("SERVE RECEIVE 2/2", 39)
 	var receive := _grid(3)
-	var grey := ShaderMaterial.new()
-	grey.shader = Shader.new()
-	grey.shader.code = GREY
+	var grey := _grey()
 	for card: String in Rules.FORMATIONS:
 		var locked := _card("receive", card, func(): pass, receive)
 		locked.disabled = true
@@ -516,6 +596,27 @@ func _grid(columns: int, to: Node = null) -> GridContainer:
 	return grid
 
 
+# a row that scrolls sideways when it is wider than the screen; returns what holds its items
+func _row(to: Node = null) -> HBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	scroll.scroll_deadzone = get_tree().root.gui_drag_threshold  # a shaky tap stays a tap
+	scroll.mouse_filter = Control.MOUSE_FILTER_PASS  # a vertical drag scrolls the page
+	(to if to else box).add_child(scroll)
+	rows.append(scroll)
+	var margin := MarginContainer.new()  # room for the badges and shadows, which the scroll would cut off
+	margin.mouse_filter = Control.MOUSE_FILTER_PASS
+	for side in ["left", "top", "right", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 16)
+	scroll.add_child(margin)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_theme_constant_override("separation", 24)
+	margin.add_child(row)
+	return row
+
+
 func _space(height: int) -> void:
 	var gap := Control.new()
 	gap.custom_minimum_size.y = height
@@ -534,6 +635,7 @@ func _build_page() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.scroll_deadzone = get_tree().root.gui_drag_threshold
 	page.add_child(scroll)
 	var margin := MarginContainer.new()  # inside the scroll, so a badge is never cut off at its edge
 	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -549,6 +651,13 @@ func _build_page() -> void:
 	toast.add_theme_stylebox_override("normal", _box_style(Color("c62828"), Color("c62828"), 0, 24, 30))
 	toast.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE, Control.PRESET_MODE_MINSIZE, 40)
 	toast.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	outline = Control.new()
+	outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outline.set_anchors_preset(Control.PRESET_FULL_RECT)
+	outline.draw.connect(func():
+		if drop:
+			outline.draw_style_box(_box_style(Color.TRANSPARENT, Color.WHITE, 9, 36, 0), drop.get_global_rect().grow(12)))
+	page.add_child(outline)
 
 
 func _box_style(fill: Color, edge: Color, border: int, radius: int, padding: int) -> StyleBoxFlat:
