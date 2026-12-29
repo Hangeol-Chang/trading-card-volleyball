@@ -232,6 +232,8 @@ func _check_gait(main: Node, p: AnimatedSprite3D, was: Vector3, gait: Dictionary
 	var idling: bool = step < STILL and motion in ["run", "approach"] and not main.burst.visible  # a hit freezes a run
 	gait.still[p] = gait.still.get(p, 0) + 1 if idling else 0
 	var standing := motion in ["idle", "ready", "guard"]
+	# nor on the floor in a pass wind-up or contact frame, or a blocker's landing frame
+	standing = standing or p.position.y == 0 and (motion == "pass" and p.frame < 2 and main.action != "receive" or motion == "block" and p.frame == 2)
 	# over 0.7 m/s two frames running: the one frame a run arrives in may still show a move
 	gait.slid[p] = gait.slid.get(p, 0) + 1 if step > 0.012 and standing else 0
 	_expect(gait.slid[p] < 2, "no sliding: %s moved %.3f m in %s" % [p.animation, step, main.action])
@@ -298,16 +300,19 @@ func _check_swing(main: Node, p: AnimatedSprite3D, swings: Dictionary, done: Dic
 	if motion == "approach":
 		return  # within the serve's toss and backswing, see _check_gait
 	if run and run.motion != motion:
-		_expect(run.frames == range(main.MOTIONS[run.motion]), "%s frames play in order: %s" % [run.motion, run.frames])
+		var count: int = main.MOTIONS[run.motion]
+		_expect(run.frames == range(count) or run.frames == range(run.first, count), "%s frames play in order: %s" % [run.motion, run.frames])
 		done[run.motion] = done.get(run.motion, 0) + 1
 		swings.erase(p)
 		run = {}
 	if motion in main.MOTIONS and motion not in ["sidestep", "run"]:  # cycles, see _check_sidestep and _check_gait
 		if run.is_empty():
-			run = {"motion": motion, "frames": []}
+			# one still running to the ball skips the pass wind-up
+			run = {"motion": motion, "frames": [], "first": int(motion == "pass" and done.get(p) == "run")}
 			swings[p] = run
 		if run.frames.is_empty() or run.frames[-1] != p.frame:
 			run.frames.append(p.frame)
+	done[p] = motion
 
 
 func _check_matches() -> void:

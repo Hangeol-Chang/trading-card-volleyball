@@ -885,9 +885,11 @@ func _gait(p: AnimatedSprite3D, run: Vector2, time: float, far: bool, jumps: boo
 	var motion := p.animation.get_slice("_", 0)
 	var tossing := jumps and motion == "serve" and p.frame == 0
 	var lifted := motion == "pass" and p.frame == MOTIONS.pass - 1 and time >= LIFT_SHOW
+	var waiting := motion == "pass" and p.frame < 2 and action != "receive"  # still on the way to the ball
+	var landed := motion == "block" and p.frame == MOTIONS.block - 1  # down, and off to the next spot
 	var from := run.x + (TOSS_SHOW if jumps and action == "toss" else 0.0)
 	if far and p.position.y == 0 and time > from and time < run.x + run.y - 0.001 \
-			and (tossing or lifted or motion in STANDS or motion in ["run", "approach"]):
+			and (tossing or lifted or waiting or landed or motion in STANDS or motion in ["run", "approach"]):
 		var gait := "approach" if jumps else "run"
 		p.animation = "%s_%s" % [gait, p.get_meta("side")]
 		p.frame = mini(int((time - from) / (run.x + run.y - from) * MOTIONS.approach), MOTIONS.approach - 1) if jumps \
